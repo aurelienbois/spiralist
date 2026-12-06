@@ -16,7 +16,8 @@ assert.deepEqual(normalizedToPaper(p.x, p.y, { widthMm: 200 }), { xMm: 100, yMm:
 const square = getArtBounds('square'), portrait = getArtBounds('portrait');
 assert.equal(square.width, 0.84);
 assert.ok(Math.abs(portrait.height / square.height - 4 / 3) < 1e-12);
-assert.ok(portrait.yMin < -1 && portrait.yMax > 1);
+assert.ok(Math.abs(square.xMin + 1) < 1e-12 && Math.abs(square.xMax - 1) < 1e-12);
+assert.ok(Math.abs(portrait.yMin + 4 / 3) < 1e-12 && Math.abs(portrait.yMax - 4 / 3) < 1e-12);
 assert.deepEqual(getRasterDimensions(900, 'portrait'), { width: 900, height: 1200, aspect: 4 / 3 });
 assert.equal(cropFrameWidth(1600, 900, {}, 4 / 3), 675);
 assert.equal(getSheetLayout('portrait').cy, 2 / 3);

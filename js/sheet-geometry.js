@@ -53,10 +53,10 @@ export function getArtBounds(format = 'square', margins = DEFAULT_MARGINS) {
   const height = Math.max(0.1, h * (1 - top - bottom));
   return {
     x, y, width, height,
-    xMin: (x - 0.5) * 2,
-    xMax: (x + width - 0.5) * 2,
-    yMin: (y - h / 2) * 2,
-    yMax: (y + height - h / 2) * 2,
+    xMin: (x - 0.5) * 2 / 0.84,
+    xMax: (x + width - 0.5) * 2 / 0.84,
+    yMin: (y - h / 2) * 2 / 0.84,
+    yMax: (y + height - h / 2) * 2 / 0.84,
     centerX: x + width / 2,
     centerY: y + height / 2,
   };
