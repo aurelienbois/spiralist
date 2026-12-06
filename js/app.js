@@ -785,11 +785,16 @@ $('sheetFormat').addEventListener('change', () => {
   }
   const previousFrameH = frameHeightOverWidth(doc.format);
   const nextFrameH = frameHeightOverWidth(format);
+  let cropReframed = false;
   change(d => {
     // Refit only an untouched automatic crop; keep deliberate user framing across format changes.
-    if (photo && matchesAutoCrop(d.crop, photo, previousFrameH)) d.crop = autoCrop(photo, nextFrameH);
+    if (photo && matchesAutoCrop(d.crop, photo, previousFrameH)) {
+      d.crop = autoCrop(photo, nextFrameH);
+      cropReframed = true;
+    }
     d.format = format;
   }, { label: 'Sheet format', level: 'geom', thumbs: true });
+  if (cropReframed) saveSession();
 });
 
 // ------------------------------------------------------------------------------------ doc changes
