@@ -284,7 +284,7 @@ export function renderState(g = geom) {
   const m = mode();
   return {
     geom: g, brush: brush(), paper: paper(), ink: doc.ink, cover: m.cover, photoColor: photoColor(),
-    layout: { ...LAYOUT }, seed: doc.line.seed || 1, shape: artShape(),
+    format: doc.format || 'square', layout: { ...LAYOUT }, seed: doc.line.seed || 1, shape: artShape(),
     // Realistic and Line art: the real sheet (paper texture keeps its millimetre size) and the chosen light
     mode: doc.mode, real: realistic() ? { ...doc.real } : null, lineart: lineart() ? { ...doc.lineart } : null,
     sheetMm: sheetMm(), light: lightId() ? lightById(lightId()) : null,
