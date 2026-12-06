@@ -7,7 +7,7 @@
 // choices (theme, playback, film and download options). Both persist locally; the photo too.
 
 import { Renderer, webgl2Available } from './renderer.js';
-import { rasterize, processTone, buildField, TONE_DEFAULTS, CROP_DEFAULTS, cropDiameter } from './tone.js';
+import { rasterize, processTone, buildField, TONE_DEFAULTS, CROP_DEFAULTS, cropDiameter, cropFrameWidth } from './tone.js';
 import { buildSpiral, LINE_DEFAULTS, indexAt, headAt, printedLength, previewStroke, STRIDE } from './spiral.js';
 import { buildMaze } from './maze.js';
 import { buildWander, buildContour, FREE_DEFAULTS } from './freeline.js';
@@ -155,8 +155,10 @@ const lightId = () => (realistic() ? doc.real.light : lineart() ? doc.lineart.li
 const handInfo = (g = geom) => (realistic() && g?.real) || (lineart() && g?.lineart) || null;
 function clipArt(ctx, cx, cy, R, shape = artShape()) {
   ctx.beginPath();
-  if (shape === 'square') ctx.rect(cx - R, cy - R, 2 * R, 2 * R);
-  else ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  if (shape === 'square') {
+    const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+    ctx.rect(cx - R, cy - R * aspect, 2 * R, 2 * R * aspect);
+  } else ctx.arc(cx, cy, R, 0, Math.PI * 2);
 }
 const paper = () => paperById(doc.paper);
 const photoColor = () => doc.inkSource === 'photo' && doc.mode === 'artistic';
@@ -522,7 +524,10 @@ function drawOverlay(now) {
     octx.save();
     octx.beginPath();
     octx.rect(0, 0, W, W);
-    if (artShape() === 'square') octx.rect(cx - R, cy - R, 2 * R, 2 * R);
+    if (artShape() === 'square') {
+      const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+      octx.rect(cx - R, cy - R * aspect, 2 * R, 2 * R * aspect);
+    }
     else octx.arc(cx, cy, R, 0, Math.PI * 2, true);
     octx.clip('evenodd');
     octx.globalAlpha = 0.32;
@@ -616,10 +621,11 @@ function drawOverlay(now) {
 
 function drawPhotoInCircle(ctx, cx, cy, R) {
   const w = photo.width, h = photo.height;
-  const diam = cropDiameter(w, h, doc.crop);
+  const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+  const frameWidth = cropFrameWidth(w, h, doc.crop, aspect);
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.scale((2 * R) / diam, (2 * R) / diam);
+  ctx.scale((2 * R) / frameWidth, (2 * R) / frameWidth);
   ctx.rotate((doc.crop.rotation || 0) * Math.PI / 180);
   ctx.translate(-doc.crop.x * w, -doc.crop.y * h);
   ctx.imageSmoothingQuality = 'high';
@@ -630,15 +636,16 @@ function drawPhotoInCircle(ctx, cx, cy, R) {
 let fieldImg = null, fieldImgKey = '';
 function fieldImage(size) {
   const f = cache.field;
-  const key = cache.fk + size;
+  const aspect = f.aspect || 1, height = Math.round(size * aspect);
+  const key = cache.fk + size + 'x' + height;
   if (fieldImg && fieldImgKey === key) return fieldImg;
-  const c = fieldImg && fieldImg.width === size ? fieldImg : makeCanvas(size, size);
+  const c = fieldImg && fieldImg.width === size && fieldImg.height === height ? fieldImg : makeCanvas(size, height);
   const g = c.getContext('2d');
-  const im = g.createImageData(size, size);
-  const G = f.G, pap = hexToRgb(paper().color);
+  const im = g.createImageData(size, height);
+  const G = f.W || f.G, H = f.H || G, pap = hexToRgb(paper().color);
   const dark = luminance(pap) < 0.3;
-  for (let y = 0; y < size; y++) {
-    const gy = Math.min(G - 1, Math.floor((y + 0.5) / size * G));
+  for (let y = 0; y < height; y++) {
+    const gy = Math.min(H - 1, Math.floor((y + 0.5) / height * H));
     for (let x = 0; x < size; x++) {
       const gx = Math.min(G - 1, Math.floor((x + 0.5) / size * G));
       const D = f.D[gy * G + gx];
@@ -652,7 +659,8 @@ function fieldImage(size) {
   return c;
 }
 function drawFieldInCircle(ctx, cx, cy, R) {
-  ctx.drawImage(fieldImage(512), cx - R, cy - R, 2 * R, 2 * R);
+  const aspect = cache.field.aspect || 1;
+  ctx.drawImage(fieldImage(512), cx - R, cy - R * aspect, 2 * R, 2 * R * aspect);
 }
 
 function drawPenSees() {
