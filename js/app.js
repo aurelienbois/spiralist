@@ -167,6 +167,14 @@ const paper = () => paperById(doc.paper);
 const photoColor = () => doc.inkSource === 'photo' && doc.mode === 'artistic';
 const mode = () => inkMode(brush(), doc.ink, paper(), photoColor());
 const flip = () => mode().flip !== !!doc.tone.invert;
+const frameHeightOverWidth = (format = doc.format) => format === 'portrait' ? 4 / 3 : 1;
+function matchesAutoCrop(crop, img, frameH) {
+  if (!crop || !img) return false;
+  const expected = autoCrop(img, frameH);
+  return Object.keys(CROP_DEFAULTS).every(k =>
+    Math.abs(Number(crop[k] ?? CROP_DEFAULTS[k]) - expected[k]) < 1e-5
+  );
+}
 
 // ------------------------------------------------------------------------------------ pipeline
 const cache = {};
@@ -775,7 +783,13 @@ $('sheetFormat').addEventListener('change', () => {
     $('sheetFormat').value = doc.format;
     return;
   }
-  change(d => { d.format = format; }, { label: 'Sheet format', level: 'geom', thumbs: true });
+  const previousFrameH = frameHeightOverWidth(doc.format);
+  const nextFrameH = frameHeightOverWidth(format);
+  change(d => {
+    // Refit only an untouched automatic crop; keep deliberate user framing across format changes.
+    if (photo && matchesAutoCrop(d.crop, photo, previousFrameH)) d.crop = autoCrop(photo, nextFrameH);
+    d.format = format;
+  }, { label: 'Sheet format', level: 'geom', thumbs: true });
 });
 
 // ------------------------------------------------------------------------------------ doc changes
@@ -2211,7 +2225,13 @@ async function setPhoto(img, { sample = false, crop = null, subject = null, demo
   lineState.revealNext = lineart();
   loupe.fit({ instant: true });
   if (subjectPick.active) setSubjectPick(false);
-  doc.crop = crop ? { ...CROP_DEFAULTS, ...crop } : autoCrop(img);
+  const frameH = frameHeightOverWidth();
+  const restoredCrop = crop ? { ...CROP_DEFAULTS, ...crop } : null;
+  // Sessions saved before portrait framing existed can contain the old square auto-crop (.42).
+  // Upgrade only that recognizable default; manually adjusted saved crops remain untouched.
+  doc.crop = restoredCrop
+    ? (frameH > 1.001 && matchesAutoCrop(restoredCrop, img, 1) ? autoCrop(img, frameH) : restoredCrop)
+    : autoCrop(img, frameH);
   doc.subject = validSubject(subject);          // a new photo starts automatic; a saved one keeps its tap
   delete thumbCache.rk;
   $('fileName').textContent = sample ? `${img.name} (sample)` : img.name;
@@ -2375,8 +2395,8 @@ function exitFraming(apply) {
 function cropPan(dxPx, dyPx) {
   // screen px on the sheet -> image normalised coords (inverse of the rasterize transform)
   const Rpx = LAYOUT.r * sheetCss;
-  const diam = cropDiameter(photo.width, photo.height, doc.crop);
-  const k = (diam / 2) / Rpx;
+  const frameWidth = cropFrameWidth(photo.width, photo.height, doc.crop, frameHeightOverWidth());
+  const k = (frameWidth / 2) / Rpx;
   const a = -(doc.crop.rotation || 0) * Math.PI / 180;
   const ix = (dxPx * Math.cos(a) - dyPx * Math.sin(a)) * k;
   const iy = (dxPx * Math.sin(a) + dyPx * Math.cos(a)) * k;
@@ -2444,7 +2464,7 @@ sheet.addEventListener('wheel', e => {
 frZoom.addEventListener('input', () => { doc.crop.zoom = sliderToZoom(+frZoom.value); paintRange(frZoom); invalidate('draft'); });
 frZoom.addEventListener('change', () => invalidate('geom'));
 $('frRotate').addEventListener('click', () => { doc.crop.rotation = (((doc.crop.rotation || 0) + 90 + 180) % 360) - 180; invalidate('geom'); });
-$('frFit').addEventListener('click', () => { doc.crop = autoCrop(photo); frZoom.value = zoomToSlider(doc.crop.zoom); paintRange(frZoom); invalidate('geom'); });
+$('frFit').addEventListener('click', () => { doc.crop = autoCrop(photo, frameHeightOverWidth()); frZoom.value = zoomToSlider(doc.crop.zoom); paintRange(frZoom); invalidate('geom'); });
 $('frCancel').addEventListener('click', () => exitFraming(false));
 $('frDone').addEventListener('click', () => exitFraming(true));
 $('btnFrame').addEventListener('click', () => (framing.active ? exitFraming(true) : enterFraming()));

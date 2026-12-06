@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { buildRectSpiral, LINE_DEFAULTS, STRIDE } from '../js/spiral.js';
 import { buildMaze, MAZE_DEFAULTS } from '../js/maze.js';
 import { buildWander } from '../js/freeline.js';
+import { autoCrop } from '../js/imageio.js';
 import { rasterFromRGBA, processTone, buildField } from '../js/tone.js';
 
 const W = 120, H = 160;
@@ -18,6 +19,22 @@ const tone = processTone(raster, { auto: false, detail: 0, contrast: 0, brightne
 const field = buildField(raster, tone.L, { rings: 24 });
 assert.equal(field.D.length, W * H);
 assert.equal(field.aspect, 4 / 3);
+
+// Automatic framing follows the actual sheet ratio. It preserves the old 1:1 face bias,
+// but raises the vertical centre just enough to avoid exposing white above a 3:4 frame.
+const photo23 = { width: 600, height: 900, alphaBox: null };
+const squareCrop = autoCrop(photo23, 1);
+const portraitCrop = autoCrop(photo23, 4 / 3);
+assert.equal(squareCrop.y, 0.42);
+assert.ok(Math.abs(portraitCrop.y - 4 / 9) < 1e-12);
+assert.equal(portraitCrop.x, 0.5);
+const photo34 = { width: 600, height: 800, alphaBox: null };
+assert.equal(autoCrop(photo34, 4 / 3).y, 0.5);
+const landscapePhoto = { width: 1600, height: 900, alphaBox: null };
+assert.equal(autoCrop(landscapePhoto, 4 / 3).y, 0.5);
+const cutout = autoCrop({ width: 600, height: 900, alphaBox: { x0: 0.2, y0: 0.1, x1: 0.8, y1: 0.9 } }, 4 / 3);
+assert.ok(cutout.zoom > 0 && cutout.zoom <= 1);
+assert.ok(Math.abs(cutout.x - 0.5) < 1e-12 && Math.abs(cutout.y - 0.5) < 1e-12);
 
 const line = { ...LINE_DEFAULTS, rings: 24, wobble: 0, technique: 'thickness', start: 'center' };
 const spiral = buildRectSpiral(field, line);
