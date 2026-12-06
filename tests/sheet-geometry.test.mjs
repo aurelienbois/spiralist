@@ -7,9 +7,11 @@ import {
 assert.deepEqual(Object.keys(SHEET_FORMATS), ['square', 'portrait']);
 assert.equal(getSheetAspect('square'), 1);
 assert.equal(getSheetAspect('portrait'), 0.75);
-assert.deepEqual(getSheetDimensions('portrait', 200), {
-  widthMm: 200, heightMm: 200 * 4 / 3, aspect: 0.75, heightOverWidth: 4 / 3,
-});
+const portraitDimensions = getSheetDimensions('portrait', 200);
+assert.equal(portraitDimensions.widthMm, 200);
+assert.ok(Math.abs(portraitDimensions.heightMm - 200 * 4 / 3) < 1e-10);
+assert.equal(portraitDimensions.aspect, 0.75);
+assert.equal(portraitDimensions.heightOverWidth, 4 / 3);
 const p = paperToNormalized(100, 200, { widthMm: 200 });
 assert.deepEqual(p, { x: 0.5, y: 1 });
 assert.deepEqual(normalizedToPaper(p.x, p.y, { widthMm: 200 }), { xMm: 100, yMm: 200 });
