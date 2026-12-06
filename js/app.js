@@ -511,31 +511,34 @@ let lastToolBox = null;
 const view = { compare: 0, penSees: false };
 
 function sheetToOverlay(x, y) {
-  // circle units -> overlay px
+  // Geometry uses sheet-width units on both axes; the top overhang follows the paper height.
   const S = overlay.width / (1 + 2 * OVER);
-  const o = OVER * S;
-  return [o + (LAYOUT.cx + x * LAYOUT.r) * S, o + (LAYOUT.cy + y * LAYOUT.r) * S];
+  const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+  const ox = OVER * S, oy = OVER * S * aspect;
+  return [ox + (LAYOUT.cx + x * LAYOUT.r) * S, oy + (LAYOUT.cy + y * LAYOUT.r) * S];
 }
 
 function drawOverlay(now) {
   const W = overlay.width, S = W / (1 + 2 * OVER), o = OVER * S;
+  const aspect = doc.format === 'portrait' ? 4 / 3 : 1, oy = OVER * S * aspect;
+  const H = overlay.height;
   const zoomed = loupe.active;
   const full = framing.active || view.compare || view.penSees || zoomed;
   if (full || drawOverlay.wasFull) {
-    octx.clearRect(0, 0, W, W);
+    octx.clearRect(0, 0, W, H);
     lastToolBox = null;
   } else if (lastToolBox) {
     octx.clearRect(...lastToolBox);
     lastToolBox = null;
   }
   drawOverlay.wasFull = full;
-  const cx = o + LAYOUT.cx * S, cy = o + LAYOUT.cy * S, R = LAYOUT.r * S;
+  const cx = o + LAYOUT.cx * S, cy = oy + LAYOUT.cy * S, R = LAYOUT.r * S;
 
   if (framing.active && photo) {
     // the whole photo, faint, with the circle cut out so the live drawing shows through
     octx.save();
     octx.beginPath();
-    octx.rect(0, 0, W, W);
+    octx.rect(0, 0, W, H);
     if (artShape() === 'square') {
       const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
       octx.rect(cx - R, cy - R * aspect, 2 * R, 2 * R * aspect);
@@ -560,8 +563,8 @@ function drawOverlay(now) {
     if (!(view.compare || view.penSees) || !photo) return;
     const [vx, vy] = loupe.view(), z = loupe.z;
     octx.save();
-    octx.beginPath(); octx.rect(o, o, S, S); octx.clip();
-    octx.setTransform(z, 0, 0, z, o * (1 - z) - z * vx * S, o * (1 - z) - z * vy * S);
+    octx.beginPath(); octx.rect(o, oy, S, S * aspect); octx.clip();
+    octx.setTransform(z, 0, 0, z, o * (1 - z) - z * vx * S, oy * (1 - z) - z * vy * S * aspect);
     clipArt(octx, cx, cy, R); octx.clip();
     if (view.penSees && cache.field) drawFieldInCircle(octx, cx, cy, R);
     else drawPhotoInCircle(octx, cx, cy, R);
