@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { rasterFromRGBA, processTone, buildField, levels, boxBlur, boxRadiusForSigma, sampleField, TONE_DEFAULTS, coverageTarget } from '../js/tone.js';
 import { buildMaze, growMaze } from '../js/maze.js';
-import { buildWander, buildWanderVariations, buildContour } from '../js/freeline.js';
+import { buildWander, buildWanderVariations, buildSoftRoundLine, buildContour } from '../js/freeline.js';
 import { buildSpiral, indexAt, headAt, progressAt, pacingTable, previewStroke, STRIDE, LINE_DEFAULTS, MAX_POINTS, printedLength } from '../js/spiral.js';
 
 let failures = 0;
@@ -400,24 +400,60 @@ test('wander: darker areas get more line (packing follows tone)', () => {
   assert.ok(dark / areaDark > 2 * light / areaLight, `dark ${(dark / areaDark).toFixed(1)} vs light ${(light / areaLight).toFixed(1)}`);
 });
 
-test('wander variations: deterministic profiles, continuous monotone geometry in square and portrait', () => {
+test('soft-round corner builder: keeps each turn angle and total transition length', () => {
+  const pts = new Float64Array([-0.8, -0.5, -0.1, -0.5, -0.1, 0.2, 0.6, 0.2]);
+  const order = new Int32Array([0, 1, 2, 3]);
+  const line = buildSoftRoundLine(pts, order, 0.004, { shape: 'square', aspect: 1 });
+  let length = 0;
+  for (let i = 1; i < line.length / 3; i++) {
+    const o = i * 3, p = o - 3;
+    length += Math.hypot(line[o] - line[p], line[o + 1] - line[p + 1]);
+  }
+  assert.ok(Math.abs(length - 2.1) < 0.002, `length=${length}`);
+
+  const near = (x, y) => {
+    let best = 0, distance = Infinity;
+    for (let i = 0; i < line.length / 3; i++) {
+      const o = i * 3, d = Math.hypot(line[o] - x, line[o + 1] - y);
+      if (d < distance) { distance = d; best = i; }
+    }
+    assert.ok(distance < 1e-8, `corner sample not found: ${distance}`);
+    return best;
+  };
+  const direction = (from, to) => {
+    const a = from * 3, b = to * 3;
+    const dx = line[b] - line[a], dy = line[b + 1] - line[a + 1], length = Math.hypot(dx, dy);
+    return [dx / length, dy / length];
+  };
+  const entry1 = near(-0.394, -0.5), exit1 = near(-0.1, -0.206);
+  const entry2 = near(-0.1, -0.094), exit2 = near(0.194, 0.2);
+  assert.ok(direction(entry1, entry1 + 1)[0] > 0.999, 'first incoming tangent remains horizontal');
+  assert.ok(direction(exit1 - 1, exit1)[1] > 0.999, 'first outgoing tangent remains vertical');
+  assert.ok(direction(entry2, entry2 + 1)[1] > 0.999, 'second incoming tangent remains vertical');
+  assert.ok(direction(exit2 - 1, exit2)[0] > 0.999, 'second outgoing tangent remains horizontal');
+});
+
+test('Round: deterministic, continuous, monotone and tidy in square and portrait', () => {
   for (const aspect of [1, 4 / 3]) {
     const f = { ...field, aspect };
-    for (const variation of ['soft', 'balanced', 'angular', 'alternating']) {
-      const opts = { ...LINE_DEFAULTS, rings: 24, wobble: 0 };
-      const a = buildWanderVariations(f, opts, { seed: 11, variation });
-      const b = buildWanderVariations(f, opts, { seed: 11, variation });
-      assert.equal(a.path, 'wander-variations');
-      assert.equal(a.variation, variation);
-      assert.equal(a.n, b.n);
-      assert.deepEqual(Array.from(a.data.subarray(0, 300)), Array.from(b.data.subarray(0, 300)));
-      assert.ok(a.n > 500 && a.n <= MAX_POINTS, `n=${a.n}`);
-      for (let i = 1; i < a.n; i++) {
-        const o = i * STRIDE, p = o - STRIDE;
-        assert.ok(a.data[o + 3] >= a.data[p + 3] - 1e-6, 'arc length must be monotone');
-        assert.ok(Math.hypot(a.data[o] - a.data[p], a.data[o + 1] - a.data[p + 1]) > 1e-9, 'no duplicate consecutive points');
-      }
+    const opts = { ...LINE_DEFAULTS, rings: 24, wobble: 0 };
+    const free = { seed: 11, shape: 'square', variation: 'soft-round' };
+    const a = buildWanderVariations(f, opts, free);
+    const b = buildWanderVariations(f, opts, free);
+    assert.equal(a.path, 'wander-variations');
+    assert.equal(a.variation, 'soft-round');
+    assert.equal(a.n, b.n);
+    assert.deepEqual(Array.from(a.data.subarray(0, 300)), Array.from(b.data.subarray(0, 300)));
+    assert.ok(a.n > 500 && a.n <= MAX_POINTS, `n=${a.n}`);
+    const yExtent = aspect > 1.001 ? aspect : 1;
+    for (let i = 1; i < a.n; i++) {
+      const o = i * STRIDE, p = o - STRIDE;
+      assert.ok(a.data[o + 3] >= a.data[p + 3] - 1e-6, 'arc length must be monotone');
+      assert.ok(Math.hypot(a.data[o] - a.data[p], a.data[o + 1] - a.data[p + 1]) > 1e-9, 'no duplicate consecutive points');
+      assert.ok(Math.abs(a.data[o]) <= 1.001 && Math.abs(a.data[o + 1]) <= yExtent + 0.001, `point ${i} outside the frame`);
     }
+    const crossings = countCrossings(a);
+    assert.ok(crossings <= a.n * 0.002, `${crossings} crossings`);
   }
 });
 

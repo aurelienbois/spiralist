@@ -80,7 +80,7 @@ function mergeDoc(d) {
   const out = { ...base, ...d, line: { ...base.line, ...d.line }, tone: { ...base.tone, ...d.tone }, crop: { ...base.crop },
     free: { ...base.free, ...(d.free || d.maze) } };
   if (!['spiral', 'wander', 'wander-variations', 'contour', 'maze'].includes(out.line.path)) out.line.path = 'spiral';
-  if (!['soft', 'balanced', 'angular', 'alternating'].includes(out.free.variation)) out.free.variation = 'balanced';
+  out.free.variation = 'soft-round';
   if (!BRUSHES.some(b => b.id === out.brush)) out.brush = base.brush;
   if (!PAPERS.some(p => p.id === out.paper)) out.paper = base.paper;
   if (!/^#[0-9a-f]{6}$/i.test(out.ink)) out.ink = base.ink;
@@ -995,7 +995,7 @@ function buildLineSliders() {
 const PATH_HELP = {
   spiral: 'One line spirals out from the centre of the circle.',
   wander: 'One line wanders in unexpected directions from the point you choose, packing tighter where the photo is dark.',
-  'wander-variations': 'The same single-line Wander route, with a different treatment of each turn.',
+  'wander-variations': 'The same Wander waypoints, with soft rounded turns. Each transition keeps its turn angle and travel length.',
   contour: 'A continuous-line drawing: one line traces the outlines, gliding from shape to shape.',
   maze: 'One line winds through a maze that grows from the point you choose.',
 };
@@ -1006,7 +1006,6 @@ function showLineControls() {
   const free = path !== 'spiral';
   const maze = path === 'maze';
   $('mazeCtl').hidden = !free;
-  $('wanderVariationCtl').hidden = path !== 'wander-variations';
   $('spinRow').hidden = free;
   for (const el of document.querySelectorAll('.maze-only')) el.hidden = !maze;
   $('pathHelp').textContent = PATH_HELP[path];
@@ -1024,10 +1023,10 @@ function showLineControls() {
   lineSliders.hairline.el.hidden = t === 'wave';
   $('techHelp').textContent = TECH_HELP[t];
 }
-const PATH_NAME = { spiral: 'Spiral', wander: 'Wander', 'wander-variations': 'Wander Variations', contour: 'Contour', maze: 'Maze' };
+const PATH_NAME = { spiral: 'Spiral', wander: 'Wander', 'wander-variations': 'Round', contour: 'Contour', maze: 'Maze' };
 const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.path, v => {
   if (doc.format === 'portrait' && !['spiral', 'wander', 'wander-variations', 'maze'].includes(v)) {
-    toast('This path is not yet adapted to portrait sheets. Choose Spiral, Wander or Maze.');
+    toast('This path is not yet adapted to portrait sheets. Choose Spiral, Wander, Round or Maze.');
     pathSeg.set(doc.line.path);
     return;
   }
@@ -1042,8 +1041,6 @@ const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.p
 });
 const shapeSeg = bindSeg(document.querySelector('[data-bind="shape"]'), doc.free.shape, v =>
   change(d => { d.free.shape = v; }, { label: `Maze: ${v}`, thumbs: true }));
-const wanderVariationSeg = bindSeg(document.querySelector('[data-bind="wanderVariation"]'), doc.free.variation || 'balanced', v =>
-  change(d => { d.free.variation = v; }, { label: `Wander Variations: ${v}`, thumbs: true }));
 $('btnNewMaze').addEventListener('click', () => change(d => { d.free.seed = ((d.free.seed || 1) % 9973) + 1; }, { label: 'New layout', thumbs: true }));
 const mazeSliders = {};
 {

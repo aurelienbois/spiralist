@@ -1,6 +1,7 @@
 // Free-flowing single lines that start where the user points.
 //
-//   Wander  — the line meanders in unexpected directions across the whole image. Points are
+//   Wander  — the line meanders in unexpected directions across the whole image.
+//   Round    — the same route, with local quintic transitions that soften its corners. Points are
 //             scattered with blue-noise spacing that shrinks where the photo is dark (a
 //             variable-radius Poisson disk), joined into one route that begins at the chosen point
 //             (nearest-neighbour tour, then 2-opt so it never crosses itself), and drawn through
@@ -431,57 +432,195 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
 }
 
 /**
- * Build the same point cloud and route as Wander, but use an explicitly selected corner profile.
- * The original Wander entry point below is deliberately left untouched.
+ * Soft Round turns: replace each polyline corner with a quintic Bezier transition.
+ * The curve keeps both tangent directions, has zero curvature at each join, and is fitted to
+ * the same 2*d travel length as the original two straight legs around that corner.
  */
-function variationSpline(pts, order, step, profile) {
-  const smooth = spline(pts, order, step);
-  const linear = [];
-  const n = order.length;
-  const point = i => { const k = order[Math.max(0, Math.min(n - 1, i))]; return [pts[2 * k], pts[2 * k + 1]]; };
-  for (let i = 0; i < n - 1; i++) {
-    const a = point(i), b = point(i + 1);
-    const count = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
-    for (let j = i === 0 ? 0 : 1; j <= count; j++) {
-      const t = j / count;
-      linear.push(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0);
+const SOFT_GAUSS_X = [0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363];
+const SOFT_GAUSS_W = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
+
+function softRoundLength(handle, cosTurn, sinTurn) {
+  let length = 0;
+  for (let i = 0; i < SOFT_GAUSS_X.length; i++) {
+    const x = SOFT_GAUSS_X[i];
+    for (const t of [(1 - x) * 0.5, (1 + x) * 0.5]) {
+      const u = 1 - t;
+      const b0 = u * u * u * u;
+      const b1 = 4 * t * u * u * u;
+      const b2 = 6 * t * t * u * u;
+      const b3 = 4 * t * t * t * u;
+      const b4 = t * t * t * t;
+      const alongIn = handle * (b0 + b1);
+      const middle = (1 - 2 * handle) * b2;
+      const alongOut = handle * (b3 + b4);
+      const dx = 5 * (alongIn + middle * (1 + cosTurn) + alongOut * cosTurn);
+      const dy = 5 * (middle * sinTurn + alongOut * sinTurn);
+      length += SOFT_GAUSS_W[i] * 0.5 * Math.hypot(dx, dy);
     }
   }
-  const out = new Float64Array(smooth.length);
-  let px = 0, py = 0, angle = null;
-  for (let i = 0; i < smooth.length / 3; i++) {
-    const offset = i * 3;
-    const edge = Math.min(n - 2, Math.floor(i / Math.max(1, (smooth.length / 3 - 1) / (n - 1))));
-    let linearMix = profile === 'soft' ? 0.12 : profile === 'balanced' ? 0.42 : profile === 'angular' ? 0.78
-      : (edge % 2 ? 0.68 : 0.24);
-    const x = smooth[offset] * (1 - linearMix) + linear[offset] * linearMix;
-    const y = smooth[offset + 1] * (1 - linearMix) + linear[offset + 1] * linearMix;
+  return length;
+}
+
+function softRoundHandle(angle, cache) {
+  const key = Math.round(angle * 500);
+  if (cache.has(key)) return cache.get(key);
+  const a = key / 500, c = Math.cos(a), s = Math.sin(a);
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 22; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (softRoundLength(mid, c, s) < 2) lo = mid;
+    else hi = mid;
+  }
+  const ratio = (lo + hi) * 0.5;
+  cache.set(key, ratio);
+  return ratio;
+}
+
+function softRoundPoint(t, p) {
+  const u = 1 - t;
+  const b0 = u * u * u * u * u;
+  const b1 = 5 * t * u * u * u * u;
+  const b2 = 10 * t * t * u * u * u;
+  const b3 = 10 * t * t * t * u * u;
+  const b4 = 5 * t * t * t * t * u;
+  const b5 = t * t * t * t * t;
+  return [
+    b0 * p[0] + b1 * p[2] + b2 * p[4] + b3 * p[6] + b4 * p[8] + b5 * p[10],
+    b0 * p[1] + b1 * p[3] + b2 * p[5] + b3 * p[7] + b4 * p[9] + b5 * p[11],
+  ];
+}
+
+function softRoundControls(x, y, ux, uy, vx, vy, distance, handle) {
+  const x0 = x - ux * distance, y0 = y - uy * distance;
+  const x5 = x + vx * distance, y5 = y + vy * distance;
+  return [
+    x0, y0,
+    x0 + ux * handle, y0 + uy * handle,
+    x0 + ux * 2 * handle, y0 + uy * 2 * handle,
+    x5 - vx * 2 * handle, y5 - vy * 2 * handle,
+    x5 - vx * handle, y5 - vy * handle,
+    x5, y5,
+  ];
+}
+
+/**
+ * Round an ordered polyline without changing its waypoints, turn angles, or total length.
+ * Each quintic transition replaces two straight legs of length d with a curve of length 2*d.
+ * Adjacent corner windows are capped at 42% of each neighbouring edge, so they cannot overlap.
+ */
+export function buildSoftRoundLine(pts, order, step, opts = {}) {
+  const n = order.length;
+  const aspect = Math.max(1, Number(opts.aspect) || 1);
+  const shape = opts.shape || 'square';
+  const margin = Math.max(0, Number(opts.margin) || 0);
+  const spacing = Math.max(1e-5, Number(step) || 0.001);
+  const x = new Float64Array(n), y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = order[i];
+    x[i] = pts[2 * k]; y[i] = pts[2 * k + 1];
+  }
+
+  const ux = new Float64Array(Math.max(0, n - 1));
+  const uy = new Float64Array(Math.max(0, n - 1));
+  const edge = new Float64Array(Math.max(0, n - 1));
+  for (let i = 0; i < n - 1; i++) {
+    const dx = x[i + 1] - x[i], dy = y[i + 1] - y[i];
+    const len = Math.hypot(dx, dy);
+    edge[i] = len;
+    if (len > 1e-12) { ux[i] = dx / len; uy[i] = dy / len; }
+  }
+
+  const cuts = new Float64Array(n), handles = new Float64Array(n);
+  const cache = new Map();
+  for (let i = 1; i < n - 1; i++) {
+    const cross = ux[i - 1] * uy[i] - uy[i - 1] * ux[i];
+    const dot = ux[i - 1] * ux[i] + uy[i - 1] * uy[i];
+    const absAngle = Math.abs(Math.atan2(cross, dot));
+    if (absAngle < 0.003 || absAngle > Math.PI - 0.018) continue;
+    const minEdge = Math.min(edge[i - 1], edge[i]);
+    let distance = minEdge * 0.42;
+    if (distance < spacing * 0.5) continue;
+    const ratio = softRoundHandle(absAngle, cache);
+    let controls = null;
+    // Keep every rounded turn inside the selected paper frame.
+    for (let attempt = 0; attempt < 7 && distance >= spacing * 0.2; attempt++) {
+      const candidate = softRoundControls(x[i], y[i], ux[i - 1], uy[i - 1], ux[i], uy[i], distance, distance * ratio);
+      let inside = true;
+      // A Bezier curve stays inside the convex hull of its control points. Checking all six
+      // controls therefore guarantees the entire transition remains inside a convex paper frame.
+      for (let j = 0; j < 12; j += 2) {
+        if (!insideFrame(shape, candidate[j], candidate[j + 1], margin, aspect)) { inside = false; break; }
+      }
+      if (inside) { controls = candidate; break; }
+      distance *= 0.68;
+    }
+    if (controls) { cuts[i] = distance; handles[i] = distance * ratio; }
+  }
+
+  const coords = [];
+  const push = (px, py) => {
+    const m = coords.length;
+    if (m >= 2 && Math.hypot(px - coords[m - 2], py - coords[m - 1]) < 1e-10) return;
+    coords.push(px, py);
+  };
+  const lineTo = (tx, ty) => {
+    const m = coords.length;
+    const sx = coords[m - 2], sy = coords[m - 1];
+    const dx = tx - sx, dy = ty - sy;
+    const count = Math.max(1, Math.ceil(Math.hypot(dx, dy) / spacing));
+    for (let j = 1; j <= count; j++) push(sx + dx * (j / count), sy + dy * (j / count));
+  };
+
+  if (n) push(x[0], y[0]);
+  for (let i = 1; i < n - 1; i++) {
+    const distance = cuts[i];
+    if (!distance) { lineTo(x[i], y[i]); continue; }
+    const entryX = x[i] - ux[i - 1] * distance;
+    const entryY = y[i] - uy[i - 1] * distance;
+    const exitX = x[i] + ux[i] * distance;
+    const exitY = y[i] + uy[i] * distance;
+    lineTo(entryX, entryY);
+    const controls = softRoundControls(x[i], y[i], ux[i - 1], uy[i - 1], ux[i], uy[i], distance, handles[i]);
+    const samples = Math.max(2, Math.ceil((2 * distance) / spacing));
+    for (let j = 1; j <= samples; j++) {
+      const q = softRoundPoint(j / samples, controls);
+      push(q[0], q[1]);
+    }
+    const m = coords.length;
+    coords[m - 2] = exitX;
+    coords[m - 1] = exitY;
+  }
+  if (n > 1) lineTo(x[n - 1], y[n - 1]);
+
+  const count = coords.length / 2;
+  const out = new Float64Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const px = coords[2 * i], py = coords[2 * i + 1];
     let curvature = 0;
-    if (i) {
-      const nextAngle = Math.atan2(y - py, x - px);
-      if (angle !== null) {
-        let da = nextAngle - angle;
+    if (i > 0 && i < count - 1) {
+      const ax = px - coords[2 * (i - 1)], ay = py - coords[2 * (i - 1) + 1];
+      const bx = coords[2 * (i + 1)] - px, by = coords[2 * (i + 1) + 1] - py;
+      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+      if (la > 1e-9 && lb > 1e-9) {
+        let da = Math.atan2(by, bx) - Math.atan2(ay, ax);
         while (da > Math.PI) da -= 2 * Math.PI;
         while (da < -Math.PI) da += 2 * Math.PI;
-        curvature = Math.abs(da) / Math.max(1e-6, Math.hypot(x - px, y - py));
+        curvature = Math.abs(da) / Math.max(1e-6, (la + lb) * 0.5);
       }
-      angle = nextAngle;
     }
-    out[offset] = x; out[offset + 1] = y; out[offset + 2] = curvature;
-    px = x; py = y;
+    out[3 * i] = px; out[3 * i + 1] = py; out[3 * i + 2] = curvature;
   }
   return out;
 }
 
 /**
- * Wander Variations: same darkness field, blue-noise points and space-filling route as Wander.
- * Only the local corner treatment changes; it has no directional memory or coverage bias.
- * Profiles: soft, balanced, angular and alternating.
+ * Round profile for the Wander route. Point placement, ordering and density are identical to
+ * Wander; only the local geometry around each corner is rebuilt.
  */
 export function buildWanderVariations(field, line, free, opts = {}) {
   const L = { ...LINE_DEFAULTS, ...line };
   const F = { ...FREE_DEFAULTS, ...free };
-  const profile = ['soft', 'balanced', 'angular', 'alternating'].includes(F.variation) ? F.variation : 'balanced';
+  const profile = 'soft-round';
   const detail = Math.max(12, Math.min(200, L.rings));
   const aspect = Math.max(1, Number(field.aspect) || 1);
   const hMin = 0.6 / detail * (opts.draft ? 1.4 : 1);
@@ -497,7 +636,7 @@ export function buildWanderVariations(field, line, free, opts = {}) {
   twoOpt(pts, tour, nbr, K, (opts.draft ? 30 : 200) * tour.length);
   const h = hMin * 1.15;
   const step = Math.min(h / 3, 2 / field.G * 0.9);
-  const base = variationSpline(pts, tour, step, profile);
+  const base = buildSoftRoundLine(pts, tour, step, { shape: F.shape, aspect, margin: 0.0012 });
   return toGeometry(field, { ...L, weight: Math.min(L.weight, 0.6), hairline: Math.max(0.1, L.hairline * 1.5) }, base, {
     h, shape: F.shape, fade: Math.max(0, L.edgeFade) * h, seed: F.seed | 0 || 1,
     aspect, colorFromPhoto: opts.colorFromPhoto, extra: { path: 'wander-variations', variation: profile, start: 'point' },
