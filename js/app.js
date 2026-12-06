@@ -8,9 +8,10 @@
 
 import { Renderer, webgl2Available } from './renderer.js';
 import { rasterize, processTone, buildField, TONE_DEFAULTS, CROP_DEFAULTS, cropDiameter } from './tone.js';
-import { buildSpiral, LINE_DEFAULTS, indexAt, headAt, printedLength, previewStroke, STRIDE } from './spiral.js';
+import { buildSpiral, buildRectSpiral, LINE_DEFAULTS, indexAt, headAt, printedLength, previewStroke, STRIDE } from './spiral.js';
+import { getSheetLayout, getRasterDimensions, cropFrameWidth } from './sheet-geometry.js';
 import { buildMaze } from './maze.js';
-import { buildWander, buildContour, FREE_DEFAULTS } from './freeline.js';
+import { buildWander, buildWanderVariations, buildContour, FREE_DEFAULTS } from './freeline.js';
 import { BRUSHES, PAPERS, LOOKS, brushById, paperById, lookById, inkMode, hexToRgb, luminance, contrastRatio, SHEET_MM, REAL_TOOLS, realToolFor, LINE_TOOLS, lineToolFor } from './materials.js';
 import { lightById } from './papers.js';
 import { REAL_STYLES, SHEETS, realStyleById, autoSheet, sheetFit, fitManualSheet, realFieldRings, formatHand, formatMm, formatSheet, LAYOUT_R } from './real/index.js';
@@ -25,13 +26,14 @@ import { starCount } from './share.js';
 import { Loupe } from './loupe.js';
 
 const $ = id => document.getElementById(id);
-const LAYOUT = Object.freeze({ cx: 0.5, cy: 0.5, r: 0.42 });
+let LAYOUT = Object.freeze({ cx: 0.5, cy: 0.5, r: 0.42 });
 const CIRCLE_MM = SHEET_MM * 0.84;            // art circle diameter on the virtual sheet
 const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ------------------------------------------------------------------------------------ state
 const DEFAULT_DOC = {
+  format: 'square',
   look: 'classic', brush: 'fineliner', ink: '#17171a', inkSource: 'swatch', paper: 'cream',
   line: { ...LINE_DEFAULTS, path: 'spiral' }, tone: { ...TONE_DEFAULTS }, crop: { ...CROP_DEFAULTS },
   free: { ...FREE_DEFAULTS },
@@ -67,6 +69,7 @@ applyLookTo(DEFAULT_DOC, lookById('classic'));
 let sheetSnap = null;
 const saved = loadSettings();
 let doc = mergeDoc(saved?.doc);
+LAYOUT = Object.freeze(getSheetLayout(doc.format));
 let prefs = mergePrefs(saved?.prefs);
 let photo = null;          // { canvas, width, height, name, id, sample, alphaBox, small }
 let photoSeq = 0;
@@ -76,7 +79,8 @@ function mergeDoc(d) {
   if (!d) return base;
   const out = { ...base, ...d, line: { ...base.line, ...d.line }, tone: { ...base.tone, ...d.tone }, crop: { ...base.crop },
     free: { ...base.free, ...(d.free || d.maze) } };
-  if (!['spiral', 'wander', 'contour', 'maze'].includes(out.line.path)) out.line.path = 'spiral';
+  if (!['spiral', 'wander', 'wander-variations', 'contour', 'maze'].includes(out.line.path)) out.line.path = 'spiral';
+  if (!['soft', 'balanced', 'angular', 'alternating'].includes(out.free.variation)) out.free.variation = 'balanced';
   if (!BRUSHES.some(b => b.id === out.brush)) out.brush = base.brush;
   if (!PAPERS.some(p => p.id === out.paper)) out.paper = base.paper;
   if (!/^#[0-9a-f]{6}$/i.test(out.ink)) out.ink = base.ink;
@@ -155,13 +159,23 @@ const lightId = () => (realistic() ? doc.real.light : lineart() ? doc.lineart.li
 const handInfo = (g = geom) => (realistic() && g?.real) || (lineart() && g?.lineart) || null;
 function clipArt(ctx, cx, cy, R, shape = artShape()) {
   ctx.beginPath();
-  if (shape === 'square') ctx.rect(cx - R, cy - R, 2 * R, 2 * R);
-  else ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  if (shape === 'square') {
+    const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+    ctx.rect(cx - R, cy - R * aspect, 2 * R, 2 * R * aspect);
+  } else ctx.arc(cx, cy, R, 0, Math.PI * 2);
 }
 const paper = () => paperById(doc.paper);
 const photoColor = () => doc.inkSource === 'photo' && doc.mode === 'artistic';
 const mode = () => inkMode(brush(), doc.ink, paper(), photoColor());
 const flip = () => mode().flip !== !!doc.tone.invert;
+const frameHeightOverWidth = (format = doc.format) => format === 'portrait' ? 4 / 3 : 1;
+function matchesAutoCrop(crop, img, frameH) {
+  if (!crop || !img) return false;
+  const expected = autoCrop(img, frameH);
+  return Object.keys(CROP_DEFAULTS).every(k =>
+    Math.abs(Number(crop[k] ?? CROP_DEFAULTS[k]) - expected[k]) < 1e-5
+  );
+}
 
 // ------------------------------------------------------------------------------------ pipeline
 const cache = {};
@@ -175,12 +189,13 @@ function computeGeometry(draft = false) {
   if (realistic()) return computeRealGeometry(draft);
   if (lineart()) return computeLineGeometry();
   const G = draft ? 512 : 1024;
-  const rk = keyOf(photo.id, doc.crop, G);
-  if (cache.rk !== rk) { cache.raster = rasterize(photo.canvas, doc.crop, G); cache.rk = rk; }
+  const dims = getRasterDimensions(G, doc.format);
+  const rk = keyOf(photo.id, doc.crop, doc.format, dims.width, dims.height, G);
+  if (cache.rk !== rk) { cache.raster = rasterize(photo.canvas, doc.crop, dims, { format: doc.format }); cache.rk = rk; }
   const fl = flip();
   const tk = keyOf(rk, doc.tone, fl);
   if (cache.tk !== tk) { cache.tone = processTone(cache.raster, doc.tone, { flip: fl }); cache.tk = tk; }
-  const fk = keyOf(tk, doc.line.rings);
+  const fk = keyOf(tk, doc.line.rings, doc.format, dims.width, dims.height);
   if (cache.fk !== fk) { cache.field = buildField(cache.raster, cache.tone.L, { rings: doc.line.rings, flip: fl }); cache.fk = fk; }
   const path = doc.line.path;
   const gk = keyOf(fk, doc.line, path === 'spiral' ? '' : doc.free, photoColor(), path === 'wander' && draft);
@@ -268,7 +283,9 @@ function setBuilding(on, label = 'Drawing the line…') {
 function buildPath(path, field, line, free, opts = {}) {
   if (path === 'maze') return buildMaze(field, line, free, opts);
   if (path === 'wander') return buildWander(field, line, free, opts);
+  if (path === 'wander-variations') return buildWanderVariations(field, line, free, opts);
   if (path === 'contour') return buildContour(field, line, free, opts);
+  if (field.aspect > 1.001) return buildRectSpiral(field, line, opts);
   return buildSpiral(field, line, opts);
 }
 
@@ -277,7 +294,7 @@ export function renderState(g = geom) {
   const m = mode();
   return {
     geom: g, brush: brush(), paper: paper(), ink: doc.ink, cover: m.cover, photoColor: photoColor(),
-    layout: { ...LAYOUT }, seed: doc.line.seed || 1, shape: artShape(),
+    format: doc.format || 'square', layout: { ...LAYOUT }, seed: doc.line.seed || 1, shape: artShape(),
     // Realistic and Line art: the real sheet (paper texture keeps its millimetre size) and the chosen light
     mode: doc.mode, real: realistic() ? { ...doc.real } : null, lineart: lineart() ? { ...doc.lineart } : null,
     sheetMm: sheetMm(), light: lightId() ? lightById(lightId()) : null,
@@ -453,24 +470,28 @@ function layoutStage() {
   const stage = $('stage');
   const w = stage.clientWidth, h = stage.clientHeight;
   const mobile = matchMedia('(max-width: 767px)').matches;
+  const aspect = doc.format === 'portrait' ? 3 / 4 : 1;
   let side;
   const welcome = !$('welcome').hidden;
   if (mobile) {
-    side = Math.min(w - 32, window.innerHeight * 0.46);
+    side = Math.min(w - 32, window.innerHeight * 0.46 * aspect);
   } else if (welcome) {
     // the welcome card sits below the sheet instead of covering the drawing
     const cardH = $('welcome').offsetHeight || 250;
-    side = Math.min(w - 96, h - cardH - 22 - 20 - 20);
+    side = Math.min(w - 96, (h - cardH - 22 - 20 - 20) * aspect);
   } else {
-    side = Math.min(w - 96, h - 150);
+    side = Math.min(w - 96, (h - 150) * aspect);
   }
   side = Math.floor(clamp(side, 220, 1100));
   sheetCss = side;
+  const sheetHeight = Math.round(side / aspect);
   document.documentElement.style.setProperty('--sheet', `${side}px`);
+  document.documentElement.style.setProperty('--sheet-h', `${sheetHeight}px`);
   loupe.resize();
   const px = Math.round(Math.min(side * DPR(), mobile ? 2048 : 2600));
-  if (renderer.s.width !== px) {
-    renderer.setSize(px, px);
+  const py = Math.round(px / aspect);
+  if (renderer.s.width !== px || renderer.s.height !== py) {
+    renderer.setSize(px, py);
     sizeOverlay();
   }
   invalidate('render');
@@ -479,9 +500,12 @@ function layoutStage() {
 const OVER = 0.35;
 function sizeOverlay() {
   const px = Math.min(2600, Math.round(sheetCss * (1 + 2 * OVER) * DPR()));
+  const aspect = doc.format === 'portrait' ? 3 / 4 : 1;
+  const py = Math.round(px / aspect);
   overlay.style.inset = `${-OVER * 100}%`;
-  overlay.style.width = overlay.style.height = `${(1 + 2 * OVER) * 100}%`;
-  if (overlay.width !== px) { overlay.width = px; overlay.height = px; }
+  overlay.style.width = `${(1 + 2 * OVER) * 100}%`;
+  overlay.style.height = `${(1 + 2 * OVER) * 100}%`;
+  if (overlay.width !== px || overlay.height !== py) { overlay.width = px; overlay.height = py; }
 }
 const stageObserver = new ResizeObserver(() => {
   clearTimeout(layoutStage.t);
@@ -497,32 +521,38 @@ let lastToolBox = null;
 const view = { compare: 0, penSees: false };
 
 function sheetToOverlay(x, y) {
-  // circle units -> overlay px
+  // Geometry uses sheet-width units on both axes; the top overhang follows the paper height.
   const S = overlay.width / (1 + 2 * OVER);
-  const o = OVER * S;
-  return [o + (LAYOUT.cx + x * LAYOUT.r) * S, o + (LAYOUT.cy + y * LAYOUT.r) * S];
+  const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+  const ox = OVER * S, oy = OVER * S * aspect;
+  return [ox + (LAYOUT.cx + x * LAYOUT.r) * S, oy + (LAYOUT.cy + y * LAYOUT.r) * S];
 }
 
 function drawOverlay(now) {
   const W = overlay.width, S = W / (1 + 2 * OVER), o = OVER * S;
+  const aspect = doc.format === 'portrait' ? 4 / 3 : 1, oy = OVER * S * aspect;
+  const H = overlay.height;
   const zoomed = loupe.active;
   const full = framing.active || view.compare || view.penSees || zoomed;
   if (full || drawOverlay.wasFull) {
-    octx.clearRect(0, 0, W, W);
+    octx.clearRect(0, 0, W, H);
     lastToolBox = null;
   } else if (lastToolBox) {
     octx.clearRect(...lastToolBox);
     lastToolBox = null;
   }
   drawOverlay.wasFull = full;
-  const cx = o + LAYOUT.cx * S, cy = o + LAYOUT.cy * S, R = LAYOUT.r * S;
+  const cx = o + LAYOUT.cx * S, cy = oy + LAYOUT.cy * S, R = LAYOUT.r * S;
 
   if (framing.active && photo) {
     // the whole photo, faint, with the circle cut out so the live drawing shows through
     octx.save();
     octx.beginPath();
-    octx.rect(0, 0, W, W);
-    if (artShape() === 'square') octx.rect(cx - R, cy - R, 2 * R, 2 * R);
+    octx.rect(0, 0, W, H);
+    if (artShape() === 'square') {
+      const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+      octx.rect(cx - R, cy - R * aspect, 2 * R, 2 * R * aspect);
+    }
     else octx.arc(cx, cy, R, 0, Math.PI * 2, true);
     octx.clip('evenodd');
     octx.globalAlpha = 0.32;
@@ -543,8 +573,8 @@ function drawOverlay(now) {
     if (!(view.compare || view.penSees) || !photo) return;
     const [vx, vy] = loupe.view(), z = loupe.z;
     octx.save();
-    octx.beginPath(); octx.rect(o, o, S, S); octx.clip();
-    octx.setTransform(z, 0, 0, z, o * (1 - z) - z * vx * S, o * (1 - z) - z * vy * S);
+    octx.beginPath(); octx.rect(o, oy, S, S * aspect); octx.clip();
+    octx.setTransform(z, 0, 0, z, o * (1 - z) - z * vx * S, oy * (1 - z) - z * vy * S * aspect);
     clipArt(octx, cx, cy, R); octx.clip();
     if (view.penSees && cache.field) drawFieldInCircle(octx, cx, cy, R);
     else drawPhotoInCircle(octx, cx, cy, R);
@@ -616,10 +646,11 @@ function drawOverlay(now) {
 
 function drawPhotoInCircle(ctx, cx, cy, R) {
   const w = photo.width, h = photo.height;
-  const diam = cropDiameter(w, h, doc.crop);
+  const aspect = doc.format === 'portrait' ? 4 / 3 : 1;
+  const frameWidth = cropFrameWidth(w, h, doc.crop, aspect);
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.scale((2 * R) / diam, (2 * R) / diam);
+  ctx.scale((2 * R) / frameWidth, (2 * R) / frameWidth);
   ctx.rotate((doc.crop.rotation || 0) * Math.PI / 180);
   ctx.translate(-doc.crop.x * w, -doc.crop.y * h);
   ctx.imageSmoothingQuality = 'high';
@@ -630,15 +661,16 @@ function drawPhotoInCircle(ctx, cx, cy, R) {
 let fieldImg = null, fieldImgKey = '';
 function fieldImage(size) {
   const f = cache.field;
-  const key = cache.fk + size;
+  const aspect = f.aspect || 1, height = Math.round(size * aspect);
+  const key = cache.fk + size + 'x' + height;
   if (fieldImg && fieldImgKey === key) return fieldImg;
-  const c = fieldImg && fieldImg.width === size ? fieldImg : makeCanvas(size, size);
+  const c = fieldImg && fieldImg.width === size && fieldImg.height === height ? fieldImg : makeCanvas(size, height);
   const g = c.getContext('2d');
-  const im = g.createImageData(size, size);
-  const G = f.G, pap = hexToRgb(paper().color);
+  const im = g.createImageData(size, height);
+  const G = f.W || f.G, H = f.H || G, pap = hexToRgb(paper().color);
   const dark = luminance(pap) < 0.3;
-  for (let y = 0; y < size; y++) {
-    const gy = Math.min(G - 1, Math.floor((y + 0.5) / size * G));
+  for (let y = 0; y < height; y++) {
+    const gy = Math.min(H - 1, Math.floor((y + 0.5) / height * H));
     for (let x = 0; x < size; x++) {
       const gx = Math.min(G - 1, Math.floor((x + 0.5) / size * G));
       const D = f.D[gy * G + gx];
@@ -652,7 +684,8 @@ function fieldImage(size) {
   return c;
 }
 function drawFieldInCircle(ctx, cx, cy, R) {
-  ctx.drawImage(fieldImage(512), cx - R, cy - R, 2 * R, 2 * R);
+  const aspect = cache.field.aspect || 1;
+  ctx.drawImage(fieldImage(512), cx - R, cy - R * aspect, 2 * R, 2 * R * aspect);
 }
 
 function drawPenSees() {
@@ -731,8 +764,10 @@ function restore(d) {
   if (!d) return;
   const cropChanged = JSON.stringify(d.crop) !== JSON.stringify(doc.crop);
   const subjectChanged = JSON.stringify(d.subject ?? null) !== JSON.stringify(doc.subject ?? null);
-  doc = d;
+  doc = { format: 'square', ...d };
+  LAYOUT = Object.freeze(getSheetLayout(doc.format));
   syncControls();
+  layoutStage();
   invalidate('geom');
   refreshThumbs(cropChanged);
   persist();
@@ -741,16 +776,42 @@ function restore(d) {
 $('btnUndo').addEventListener('click', () => { const l = history.undoLabel; restore(history.undo()); if (l) announce(`Undid ${l}`); });
 $('btnRedo').addEventListener('click', () => { const l = history.redoLabel; restore(history.redo()); if (l) announce(`Redid ${l}`); });
 
+$('sheetFormat').addEventListener('change', () => {
+  const format = $('sheetFormat').value === 'portrait' ? 'portrait' : 'square';
+  if (format === doc.format) return;
+  if (format === 'portrait' && doc.mode !== 'artistic') { $('sheetFormat').value = doc.format; return; }
+  if (format === 'portrait' && !['spiral', 'wander', 'wander-variations', 'maze'].includes(doc.line.path)) {
+    toast('Choose Spiral, Wander, Wander Variations or Maze before switching to portrait format.');
+    $('sheetFormat').value = doc.format;
+    return;
+  }
+  const previousFrameH = frameHeightOverWidth(doc.format);
+  const nextFrameH = frameHeightOverWidth(format);
+  let cropReframed = false;
+  change(d => {
+    // Refit only an untouched automatic crop; keep deliberate user framing across format changes.
+    if (photo && matchesAutoCrop(d.crop, photo, previousFrameH)) {
+      d.crop = autoCrop(photo, nextFrameH);
+      cropReframed = true;
+    }
+    d.format = format;
+  }, { label: 'Sheet format', level: 'geom', thumbs: true });
+  if (cropReframed) saveSession();
+});
+
 // ------------------------------------------------------------------------------------ doc changes
 /** Apply a change to the doc. level: 'geom' (needs new line) or 'render' (style only). */
 function change(mutate, { label, level = 'geom', live = false, thumbs: th = false } = {}) {
   mutate(doc);
+  if (!doc.format) doc.format = 'square';
+  LAYOUT = Object.freeze(getSheetLayout(doc.format));
   if (realistic() && level === 'geom') realState.dirty = true;
   finishDemo();
   if (live) invalidate(lastGeomMs > 34 ? 'draft' : 'geom');
   else invalidate(level);
   if (label) commit(label);
   syncControls();
+  layoutStage();
   if (th) refreshThumbs();
 }
 
@@ -934,22 +995,24 @@ function buildLineSliders() {
 const PATH_HELP = {
   spiral: 'One line spirals out from the centre of the circle.',
   wander: 'One line wanders in unexpected directions from the point you choose, packing tighter where the photo is dark.',
+  'wander-variations': 'The same single-line Wander route, with a different treatment of each turn.',
   contour: 'A continuous-line drawing: one line traces the outlines, gliding from shape to shape.',
   maze: 'One line winds through a maze that grows from the point you choose.',
 };
-const DETAIL_LABEL = { spiral: 'Rings', wander: 'Density', contour: 'Detail', maze: 'Corridors' };
+const DETAIL_LABEL = { spiral: 'Rings', wander: 'Density', 'wander-variations': 'Density', contour: 'Detail', maze: 'Corridors' };
 function showLineControls() {
   const t = doc.line.technique;
   const path = doc.line.path;
   const free = path !== 'spiral';
   const maze = path === 'maze';
   $('mazeCtl').hidden = !free;
+  $('wanderVariationCtl').hidden = path !== 'wander-variations';
   $('spinRow').hidden = free;
   for (const el of document.querySelectorAll('.maze-only')) el.hidden = !maze;
   $('pathHelp').textContent = PATH_HELP[path];
   lineSliders.rings.el.querySelector('label').textContent = DETAIL_LABEL[path];
-  // wave squiggles only make sense on a regular path; free lines already wander
-  for (const b of document.querySelectorAll('[data-bind="technique"] [role="radio"]')) b.disabled = (path === 'wander' || path === 'contour') && b.dataset.v !== 'thickness';
+  // Wander supports wave displacement as a distinct technique; Contour keeps a solid stroke.
+  for (const b of document.querySelectorAll('[data-bind="technique"] [role="radio"]')) b.disabled = path === 'contour' && b.dataset.v !== 'thickness';
   lineSliders.edgeFade.el.querySelector('label').textContent = 'Edge fade';
   // the pen always starts at the chosen point in a maze; "draw from" only means something for spirals
   for (const b of document.querySelectorAll('[data-bind="start"] [role="radio"]')) b.disabled = free;
@@ -961,12 +1024,17 @@ function showLineControls() {
   lineSliders.hairline.el.hidden = t === 'wave';
   $('techHelp').textContent = TECH_HELP[t];
 }
-const PATH_NAME = { spiral: 'Spiral', wander: 'Wander', contour: 'Contour', maze: 'Maze' };
+const PATH_NAME = { spiral: 'Spiral', wander: 'Wander', 'wander-variations': 'Wander Variations', contour: 'Contour', maze: 'Maze' };
 const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.path, v => {
+  if (doc.format === 'portrait' && !['spiral', 'wander', 'wander-variations', 'maze'].includes(v)) {
+    toast('This path is not yet adapted to portrait sheets. Choose Spiral, Wander or Maze.');
+    pathSeg.set(doc.line.path);
+    return;
+  }
   change(d => {
     d.line.path = v;
-    // free lines need a solid stroke; the wave technique is kept for spirals and mazes
-    if ((v === 'wander' || v === 'contour') && d.line.technique !== 'thickness') d.line.technique = 'thickness';
+    // Contour is built as a solid continuous outline; Wander supports Width, Wave and Both.
+    if (v === 'contour' && d.line.technique !== 'thickness') d.line.technique = 'thickness';
   }, { label: PATH_NAME[v], thumbs: true });
   announce(v === 'spiral' ? 'Spiral path' : `${PATH_NAME[v]} path. Choose a start point on the sheet.`);
   if (v !== 'spiral') picking.flash = performance.now() + 1800;
@@ -974,6 +1042,8 @@ const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.p
 });
 const shapeSeg = bindSeg(document.querySelector('[data-bind="shape"]'), doc.free.shape, v =>
   change(d => { d.free.shape = v; }, { label: `Maze: ${v}`, thumbs: true }));
+const wanderVariationSeg = bindSeg(document.querySelector('[data-bind="wanderVariation"]'), doc.free.variation || 'balanced', v =>
+  change(d => { d.free.variation = v; }, { label: `Wander Variations: ${v}`, thumbs: true }));
 $('btnNewMaze').addEventListener('click', () => change(d => { d.free.seed = ((d.free.seed || 1) % 9973) + 1; }, { label: 'New layout', thumbs: true }));
 const mazeSliders = {};
 {
@@ -1087,6 +1157,11 @@ const toolSizeLabel = (t, mm) => (t.label && mm === t.sizes[0] ? t.label : `${mm
 
 function setMode(v) {
   if (v === doc.mode || !MODES.includes(v)) return;
+  if (doc.format === 'portrait' && v !== 'artistic') {
+    toast('Portrait sheets are currently supported in Artistic mode only.');
+    modeSeg.set(doc.mode);
+    return;
+  }
   // Line art's reads and builds go on in the background: their "building" label stays in Line art
   if (doc.mode === 'lineart') setBuilding(false);
   change(d => {
@@ -1983,6 +2058,8 @@ function syncControls() {
   setChecked([...papersEl.children], el => el.dataset.id === doc.paper);
   $('paperValue').textContent = p.name;
 
+  $('sheetFormat').value = doc.format || 'square';
+  $('sheetFormat').disabled = doc.mode !== 'artistic';
   pathSeg.set(doc.line.path);
   shapeSeg.set(doc.free.shape);
   mazeSliders.flow.set(doc.free.flow);
@@ -2159,7 +2236,13 @@ async function setPhoto(img, { sample = false, crop = null, subject = null, demo
   lineState.revealNext = lineart();
   loupe.fit({ instant: true });
   if (subjectPick.active) setSubjectPick(false);
-  doc.crop = crop ? { ...CROP_DEFAULTS, ...crop } : autoCrop(img);
+  const frameH = frameHeightOverWidth();
+  const restoredCrop = crop ? { ...CROP_DEFAULTS, ...crop } : null;
+  // Sessions saved before portrait framing existed can contain the old square auto-crop (.42).
+  // Upgrade only that recognizable default; manually adjusted saved crops remain untouched.
+  doc.crop = restoredCrop
+    ? (frameH > 1.001 && matchesAutoCrop(restoredCrop, img, 1) ? autoCrop(img, frameH) : restoredCrop)
+    : autoCrop(img, frameH);
   doc.subject = validSubject(subject);          // a new photo starts automatic; a saved one keeps its tap
   delete thumbCache.rk;
   $('fileName').textContent = sample ? `${img.name} (sample)` : img.name;
@@ -2323,8 +2406,8 @@ function exitFraming(apply) {
 function cropPan(dxPx, dyPx) {
   // screen px on the sheet -> image normalised coords (inverse of the rasterize transform)
   const Rpx = LAYOUT.r * sheetCss;
-  const diam = cropDiameter(photo.width, photo.height, doc.crop);
-  const k = (diam / 2) / Rpx;
+  const frameWidth = cropFrameWidth(photo.width, photo.height, doc.crop, frameHeightOverWidth());
+  const k = (frameWidth / 2) / Rpx;
   const a = -(doc.crop.rotation || 0) * Math.PI / 180;
   const ix = (dxPx * Math.cos(a) - dyPx * Math.sin(a)) * k;
   const iy = (dxPx * Math.sin(a) + dyPx * Math.cos(a)) * k;
@@ -2392,7 +2475,7 @@ sheet.addEventListener('wheel', e => {
 frZoom.addEventListener('input', () => { doc.crop.zoom = sliderToZoom(+frZoom.value); paintRange(frZoom); invalidate('draft'); });
 frZoom.addEventListener('change', () => invalidate('geom'));
 $('frRotate').addEventListener('click', () => { doc.crop.rotation = (((doc.crop.rotation || 0) + 90 + 180) % 360) - 180; invalidate('geom'); });
-$('frFit').addEventListener('click', () => { doc.crop = autoCrop(photo); frZoom.value = zoomToSlider(doc.crop.zoom); paintRange(frZoom); invalidate('geom'); });
+$('frFit').addEventListener('click', () => { doc.crop = autoCrop(photo, frameHeightOverWidth()); frZoom.value = zoomToSlider(doc.crop.zoom); paintRange(frZoom); invalidate('geom'); });
 $('frCancel').addEventListener('click', () => exitFraming(false));
 $('frDone').addEventListener('click', () => exitFraming(true));
 $('btnFrame').addEventListener('click', () => (framing.active ? exitFraming(true) : enterFraming()));

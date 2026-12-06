@@ -10,14 +10,14 @@
 //    wave / wobble from the photo, exactly like the spiral.
 //
 // Output uses the spiral's geometry format (see spiral.js) so rendering, pacing, film and export
-// work unchanged. Line spacing = 1/rings circle units, the same density as the spiral.
+// work unchanged. Grid cells are square in physical units; portrait frames add rows, not scaling.
 
 import { sampleField, sampleColor, ensureFieldColor } from './tone.js';
 import { STRIDE, MAX_POINTS, LINE_DEFAULTS, lineWidths, wobbleOffset, finishGeometry } from './spiral.js';
 
 export const MAZE_DEFAULTS = Object.freeze({
   shape: 'square',      // 'square' | 'circle'
-  x: 0, y: 0,           // start point, circle units (the art square is [-1,1]^2)
+  x: 0, y: 0,           // start point, physical paper-width units
   flow: 0.6,            // 0..1 how strongly corridors follow the photo's contours
   seed: 1,
 });
@@ -47,58 +47,59 @@ const OPP = [W, N, E, S];
 /**
  * Grow the spanning tree. Returns per-cell open-side bits (Uint8Array) and the included mask.
  */
-export function growMaze(field, { cells, shape, x, y, flow, seed }) {
-  const n = cells;
-  const c = 2 / n;
-  const inside = new Uint8Array(n * n);
+export function growMaze(field, { cells, cols = cells, rows, shape = 'square', x, y, flow, seed, aspect }) {
+  const nx = Math.max(1, Math.round(cols || cells));
+  const frameAspect = Math.max(1, Number(aspect || field?.aspect) || 1);
+  // cells remains the horizontal corridor density. Portrait adds rows while preserving the
+  // same physical cell width and height; any fractional remainder stays as a paper margin.
+  const ny = Math.max(1, Math.floor(rows || nx * frameAspect));
+  const c = 2 / nx, cy = c;
+  const gridAspect = ny / nx;
+  const yMin = -gridAspect;
+  const inside = new Uint8Array(nx * ny);
   let count = 0;
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const cx = -1 + (i + 0.5) * c, cy = -1 + (j + 0.5) * c;
-    const ok = shape === 'circle' ? Math.hypot(cx, cy) <= 1 - 0.55 * c : true;
-    if (ok) { inside[j * n + i] = 1; count++; }
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const cx = -1 + (i + 0.5) * c, py = yMin + (j + 0.5) * cy;
+    const ok = shape === 'circle' ? Math.hypot(cx, py) <= 1 - 0.55 * c : true;
+    if (ok) { inside[j * nx + i] = 1; count++; }
   }
-  // start: the included cell nearest the chosen point
   let start = -1, best = Infinity;
-  for (let k = 0; k < n * n; k++) {
+  for (let k = 0; k < nx * ny; k++) {
     if (!inside[k]) continue;
-    const cx = -1 + ((k % n) + 0.5) * c, cy = -1 + (((k / n) | 0) + 0.5) * c;
-    const d = (cx - x) ** 2 + (cy - y) ** 2;
+    const cx = -1 + ((k % nx) + 0.5) * c, py = yMin + (((k / nx) | 0) + 0.5) * cy;
+    const d = (cx - x) ** 2 + (py - y) ** 2;
     if (d < best) { best = d; start = k; }
   }
-
-  // contour direction of the photo at each cell: corridors prefer to run along it
-  const tx = new Float32Array(n * n), ty = new Float32Array(n * n), tw = new Float32Array(n * n);
+  const tx = new Float32Array(nx * ny), ty = new Float32Array(nx * ny), tw = new Float32Array(nx * ny);
   if (flow > 0 && field) {
-    for (let k = 0; k < n * n; k++) {
+    for (let k = 0; k < nx * ny; k++) {
       if (!inside[k]) continue;
-      const cx = -1 + ((k % n) + 0.5) * c, cy = -1 + (((k / n) | 0) + 0.5) * c;
-      const gx = sampleField(field, cx + c, cy) - sampleField(field, cx - c, cy);
-      const gy = sampleField(field, cx, cy + c) - sampleField(field, cx, cy - c);
+      const cx = -1 + ((k % nx) + 0.5) * c, py = yMin + (((k / nx) | 0) + 0.5) * cy;
+      const gx = sampleField(field, cx + c, py) - sampleField(field, cx - c, py);
+      const gy = sampleField(field, cx, py + cy) - sampleField(field, cx, py - cy);
       const m = Math.hypot(gx, gy);
       if (m > 1e-4) { tx[k] = -gy / m; ty[k] = gx / m; tw[k] = Math.min(1, m * 4); }
     }
   }
-
-  const open = new Uint8Array(n * n);
-  const seen = new Uint8Array(n * n);
+  const open = new Uint8Array(nx * ny);
+  const seen = new Uint8Array(nx * ny);
   const rand = mulberry32((seed | 0) * 2654435761 + 1);
   const stack = new Int32Array(count + 1);
-  const lastDir = new Int8Array(n * n).fill(-1);
+  const lastDir = new Int8Array(nx * ny).fill(-1);
   let sp = 0;
   stack[sp++] = start;
   seen[start] = 1;
   const w = new Float32Array(4);
   while (sp) {
     const k = stack[sp - 1];
-    const i = k % n, j = (k / n) | 0;
+    const i = k % nx, j = (k / nx) | 0;
     let total = 0;
     for (let d = 0; d < 4; d++) {
       const ni = i + DX[d], nj = j + DY[d];
       w[d] = 0;
-      if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue;
-      const nk = nj * n + ni;
+      if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) continue;
+      const nk = nj * nx + ni;
       if (!inside[nk] || seen[nk]) continue;
-      // along the contour counts more; keeping straight a little more (longer corridors)
       const along = Math.abs(DX[d] * tx[k] + DY[d] * ty[k]);
       let wt = 1 + flow * 6 * tw[k] * along * along;
       if (d === lastDir[k]) wt *= 1.6;
@@ -109,31 +110,33 @@ export function growMaze(field, { cells, shape, x, y, flow, seed }) {
     let r = rand() * total, d = 0;
     for (; d < 3; d++) { if (w[d] > 0 && r < w[d]) break; r -= w[d]; }
     while (w[d] === 0) d = (d + 1) & 3;
-    const nk = (j + DY[d]) * n + (i + DX[d]);
+    const nk = (j + DY[d]) * nx + (i + DX[d]);
     open[k] |= BIT[d];
     open[nk] |= OPP[d];
     seen[nk] = 1;
     lastDir[nk] = d;
     stack[sp++] = nk;
   }
-  return { n, c, inside, open, start, count };
+  return { n: nx, cols: nx, rows: ny, c, cy, aspect: frameAspect, gridAspect, yMin, inside, open, start, count };
 }
-
 /**
  * Walk around the tree: sub-grid nodes (2n x 2n); each node has exactly two neighbours.
  * Returns node coordinates in order (Float64Array of x,y) starting at the start cell.
  */
-export function mazeTour({ n, c, inside, open, start }) {
-  const m = 2 * n;
-  const id = (u, v) => v * m + u;
-  // node -> [neighbour A, neighbour B]
-  const nb = new Int32Array(m * m * 2).fill(-1);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const k = j * n + i;
-    if (!inside[k]) continue;
-    const o = open[k];
+export function mazeTour(tree) {
+  const cols = tree.cols || tree.n, rows = tree.rows || cols;
+  const mW = 2 * cols, mH = 2 * rows;
+  const id = (u, v) => v * mW + u;
+  const nb = new Int32Array(mW * mH * 2).fill(-1);
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const k = j * cols + i;
+    if (!tree.inside[k]) continue;
+    const o = tree.open[k];
     const TL = id(2 * i, 2 * j), TR = id(2 * i + 1, 2 * j), BL = id(2 * i, 2 * j + 1), BR = id(2 * i + 1, 2 * j + 1);
-    const up = (u, v) => id(u, v - 1), down = (u, v) => id(u, v + 1), left = (u, v) => id(u - 1, v), right = (u, v) => id(u + 1, v);
+    const up = (u, v) => v > 0 ? id(u, v - 1) : -1;
+    const down = (u, v) => v + 1 < mH ? id(u, v + 1) : -1;
+    const left = (u, v) => u > 0 ? id(u - 1, v) : -1;
+    const right = (u, v) => u + 1 < mW ? id(u + 1, v) : -1;
     nb[TL * 2] = o & N ? up(2 * i, 2 * j) : TR;
     nb[TL * 2 + 1] = o & W ? left(2 * i, 2 * j) : BL;
     nb[TR * 2] = o & N ? up(2 * i + 1, 2 * j) : TL;
@@ -143,25 +146,22 @@ export function mazeTour({ n, c, inside, open, start }) {
     nb[BR * 2] = o & S ? down(2 * i + 1, 2 * j + 1) : BL;
     nb[BR * 2 + 1] = o & E ? right(2 * i + 1, 2 * j + 1) : TR;
   }
-  const si = start % n, sj = (start / n) | 0;
+  const si = tree.start % cols, sj = (tree.start / cols) | 0;
   const first = id(2 * si, 2 * sj);
-  const total = 0;
   const out = [];
   let prev = -1, cur = first;
-  const h = c / 2;
-  for (let guard = 0; guard < m * m + 4; guard++) {
-    const u = cur % m, v = (cur / m) | 0;
-    out.push(-1 + (u + 0.5) * h, -1 + (v + 0.5) * h);
+  const hX = tree.c / 2, hY = (tree.cy || tree.c) / 2;
+  for (let guard = 0; guard < mW * mH + 4; guard++) {
+    const u = cur % mW, v = (cur / mW) | 0;
+    out.push(-1 + (u + 0.5) * hX, tree.yMin + (v + 0.5) * hY);
     const a = nb[cur * 2], b = nb[cur * 2 + 1];
-    const next = a !== prev ? a : b;
+    const next = a !== prev && a >= 0 ? a : b;
     prev = cur;
     cur = next;
     if (cur === first || cur < 0) break;
   }
-  void total;
   return new Float64Array(out);
 }
-
 /**
  * Smooth the grid path: every 90° corner becomes a quarter circle of radius h/2 between the
  * midpoints of its two legs, so the line flows like a hand-drawn labyrinth. Returns a dense
@@ -227,10 +227,10 @@ export function buildMaze(field, line, maze, opts = {}) {
   const L = { ...LINE_DEFAULTS, ...line };
   const M = { ...MAZE_DEFAULTS, ...maze };
   const cells = Math.max(8, Math.min(200, Math.round(L.rings)));
-  const tree = growMaze(field, { cells, shape: M.shape, x: M.x, y: M.y, flow: Math.max(0, Math.min(1, M.flow)), seed: M.seed });
+  const tree = growMaze(field, { cells, shape: M.shape, x: M.x, y: M.y, flow: Math.max(0, Math.min(1, M.flow)), seed: M.seed, aspect: field.aspect || 1 });
   const tour = mazeTour(tree);
-  const h = tree.c / 2;                 // line spacing (= 1/cells)
-  const fieldPx = 2 / field.G;
+  const h = tree.c / 2;                 // horizontal and vertical corridor spacing (= 1/cells)
+  const fieldPx = 2 / (field.W || field.G);
   const W = lineWidths(L, h);           // shared width / wave budget (same rules as the spiral)
   const lambda = h * 0.9 / Math.max(0.25, L.frequency);
   // base sampling: fine enough for the field and for a wave, bounded by the point budget
@@ -258,15 +258,21 @@ export function buildMaze(field, line, maze, opts = {}) {
     tx /= tl; ty /= tl;
     let D = sampleField(field, bx, by);
     // fade toward the boundary so the maze melts into the paper at its edge
-    const edge = M.shape === 'circle' ? 1 - Math.hypot(bx, by) : 1 - Math.max(Math.abs(bx), Math.abs(by));
+    const edge = M.shape === 'circle' ? 1 - Math.hypot(bx, by) : Math.min(1 - Math.abs(bx), tree.gridAspect - Math.abs(by));
     if (fade > 0) D *= smoothstep(0, fade, edge - h * 0.25);
     const travel = i ? Math.hypot(bx - base[3 * (i - 1)], by - base[3 * (i - 1) + 1]) : 0;
     const density = 1 + 0.7 * D;
     phase += 2 * Math.PI * travel / lambda * density;
     const amp = W.useWave ? W.aMax * D : 0;
     wobbleOffset(bx, by, W.wobble, seed, wob);
-    const x = bx - ty * (amp ? amp * Math.sin(phase) : 0) + wob[0];
-    const y = by + tx * (amp ? amp * Math.sin(phase) : 0) + wob[1];
+    let x = bx - ty * (amp ? amp * Math.sin(phase) : 0) + wob[0];
+    let y = by + tx * (amp ? amp * Math.sin(phase) : 0) + wob[1];
+    // The historical 1:1 Maze path is left untouched; only portrait needs this edge guard.
+    if (M.shape !== 'circle' && tree.gridAspect > 1.001) {
+      const halfWidth = W.wMax * 0.5;
+      x = Math.max(-1 + halfWidth, Math.min(1 - halfWidth, x));
+      y = Math.max(-tree.gridAspect + halfWidth, Math.min(tree.gridAspect - halfWidth, y));
+    }
     let w = W.useWidth ? W.wMin + (W.wMax - W.wMin) * D : W.wMin;
     // inside a corner the stroke must not fold over itself
     if (curv > 0) w = Math.min(w, 1.8 / curv);
@@ -287,6 +293,7 @@ export function buildMaze(field, line, maze, opts = {}) {
   return finishGeometry({
     n: count, data, colors, rings: cells, spacing: h, technique: L.technique,
     maxWidth: W.wMax, minWidth: W.wMin, penWidth: L.technique === 'wave' ? W.wMin : null,
-    start: 'maze', path: 'maze', shape: M.shape, startPoint: { x: M.x, y: M.y },
+    start: 'maze', path: 'maze', shape: M.shape, frame: tree.rows > tree.cols ? 'rectangular' : 'square',
+    startPoint: { x: M.x, y: M.y }, grid: { cols: tree.cols, rows: tree.rows, spacing: tree.c },
   });
 }

@@ -11,14 +11,14 @@
 //             from one outline to the next with thin gestural strokes, never lifting the pen.
 //
 // Both return the spiral's geometry format (spiral.js), so rendering, pacing, film and export work
-// unchanged. Coordinates: circle units, the art square is [-1,1]^2 (optionally masked to a circle).
+// unchanged. Coordinates use physical paper-width units: x is [-1,1], and portrait y is [-aspect,aspect].
 
 import { sampleField, sampleColor, ensureFieldColor, boxBlur, boxRadiusForSigma } from './tone.js';
-import { STRIDE, MAX_POINTS, LINE_DEFAULTS, wobbleOffset, finishGeometry } from './spiral.js';
+import { STRIDE, MAX_POINTS, LINE_DEFAULTS, wobbleOffset, finishGeometry, lineWidths } from './spiral.js';
 
 export const FREE_DEFAULTS = Object.freeze({
   shape: 'square',   // 'square' | 'circle'
-  x: 0, y: 0,        // start point, circle units
+  x: 0, y: 0,        // start point, physical paper-width units
   seed: 1,
   flow: 0.8,         // maze only: corridors follow the photo's contours
 });
@@ -39,24 +39,33 @@ export function mulberry32(seed) {
   };
 }
 
-const insideFrame = (shape, x, y, margin) => (shape === 'circle'
+const insideFrame = (shape, x, y, margin, aspect = 1) => (shape === 'circle'
   ? x * x + y * y <= (1 - margin) * (1 - margin)
-  : Math.abs(x) <= 1 - margin && Math.abs(y) <= 1 - margin);
-const edgeDistance = (shape, x, y) => (shape === 'circle' ? 1 - Math.hypot(x, y) : 1 - Math.max(Math.abs(x), Math.abs(y)));
+  : Math.abs(x) <= 1 - margin && Math.abs(y) <= aspect - margin);
+const edgeDistance = (shape, x, y, aspect = 1) => {
+  if (shape === 'circle') return 1 - Math.hypot(x, y);
+  // Keep the original square calculation in the 1:1 case.
+  return aspect > 1.001
+    ? Math.min(1 - Math.abs(x), aspect - Math.abs(y))
+    : 1 - Math.max(Math.abs(x), Math.abs(y));
+};
 
 // ------------------------------------------------------------------------------ uniform grid
-/** Bucket grid over [-1,1]^2 for neighbour queries. */
+/** Bucket grid with square physical cells over x=[-1,1], y=[-aspect,aspect]. */
 class Grid {
-  constructor(cell) {
+  constructor(cell, aspect = 1) {
     this.cell = cell;
-    this.n = Math.max(1, Math.ceil(2 / cell));
-    this.heads = new Int32Array(this.n * this.n).fill(-1);
+    this.aspect = Math.max(1, Number(aspect) || 1);
+    this.nx = Math.max(1, Math.ceil(2 / cell));
+    this.ny = Math.max(1, Math.ceil(2 * this.aspect / cell));
+    this.n = Math.max(this.nx, this.ny);
+    this.heads = new Int32Array(this.nx * this.ny).fill(-1);
     this.next = [];
   }
   key(x, y) {
-    const i = Math.min(this.n - 1, Math.max(0, Math.floor((x + 1) / this.cell)));
-    const j = Math.min(this.n - 1, Math.max(0, Math.floor((y + 1) / this.cell)));
-    return j * this.n + i;
+    const i = Math.min(this.nx - 1, Math.max(0, Math.floor((x + 1) / this.cell)));
+    const j = Math.min(this.ny - 1, Math.max(0, Math.floor((y + this.aspect) / this.cell)));
+    return j * this.nx + i;
   }
   add(id, x, y) {
     const k = this.key(x, y);
@@ -71,6 +80,8 @@ class Grid {
  * with the start point first.
  */
 function stipple(field, { hMin, hMax, gamma, shape, x0, y0, seed, maxPoints }) {
+  const aspect = Math.max(1, Number(field.aspect) || 1);
+  const yExtent = shape === 'circle' ? 1 : aspect;
   const rand = mulberry32(seed * 7919 + 17);
   // line length per area ~ 1 / spacing, so spacing ~ 1 / darkness keeps tone linear
   const floor = hMin / hMax;
@@ -78,7 +89,7 @@ function stipple(field, { hMin, hMax, gamma, shape, x0, y0, seed, maxPoints }) {
     const D = Math.pow(Math.max(0, sampleField(field, x, y)), gamma);
     return hMin / (floor + (1 - floor) * D);
   };
-  const grid = new Grid(hMin);
+  const grid = new Grid(hMin, aspect);
   const reach = Math.ceil(hMax / hMin);
   const xs = [], ys = [], rs = [];
   const active = [];
@@ -90,15 +101,15 @@ function stipple(field, { hMin, hMax, gamma, shape, x0, y0, seed, maxPoints }) {
     active.push(id);
   };
   const ok = (x, y, r) => {
-    if (!insideFrame(shape, x, y, margin)) return false;
-    const ci = Math.floor((x + 1) / grid.cell), cj = Math.floor((y + 1) / grid.cell);
+    if (!insideFrame(shape, x, y, margin, aspect)) return false;
+    const ci = Math.floor((x + 1) / grid.cell), cj = Math.floor((y + aspect) / grid.cell);
     for (let dj = -reach; dj <= reach; dj++) {
       const j = cj + dj;
-      if (j < 0 || j >= grid.n) continue;
+      if (j < 0 || j >= grid.ny) continue;
       for (let di = -reach; di <= reach; di++) {
         const i = ci + di;
-        if (i < 0 || i >= grid.n) continue;
-        for (let id = grid.heads[j * grid.n + i]; id >= 0; id = grid.next[id]) {
+        if (i < 0 || i >= grid.nx) continue;
+        for (let id = grid.heads[j * grid.nx + i]; id >= 0; id = grid.next[id]) {
           const need = 0.5 * (r + rs[id]);
           const dx = xs[id] - x, dy = ys[id] - y;
           if (dx * dx + dy * dy < need * need) return false;
@@ -107,11 +118,14 @@ function stipple(field, { hMin, hMax, gamma, shape, x0, y0, seed, maxPoints }) {
     }
     return true;
   };
-  add(Math.max(-1 + margin, Math.min(1 - margin, x0)), Math.max(-1 + margin, Math.min(1 - margin, y0)));
-  if (!insideFrame(shape, xs[0], ys[0], margin)) { xs[0] = 0; ys[0] = 0; }
-  // seed a sparse lattice too, so disconnected regions of the frame are always reached
+  add(
+    Math.max(-1 + margin, Math.min(1 - margin, x0)),
+    Math.max(-yExtent + margin, Math.min(yExtent - margin, y0)),
+  );
+  if (!insideFrame(shape, xs[0], ys[0], margin, aspect)) { xs[0] = 0; ys[0] = 0; }
+  // Seed the same sparse lattice across the full paper height, so every region is reached.
   const lattice = hMax * 3;
-  for (let y = -1 + lattice / 2; y < 1; y += lattice) {
+  for (let y = -yExtent + lattice / 2; y < yExtent; y += lattice) {
     for (let x = -1 + lattice / 2; x < 1; x += lattice) {
       const jx = x + (rand() - 0.5) * lattice * 0.5, jy = y + (rand() - 0.5) * lattice * 0.5;
       if (ok(jx, jy, radius(jx, jy))) add(jx, jy);
@@ -137,27 +151,27 @@ function stipple(field, { hMin, hMax, gamma, shape, x0, y0, seed, maxPoints }) {
 }
 
 /** k nearest neighbours for every point (grid search). */
-function knn(pts, k, cell) {
+function knn(pts, k, cell, aspect = 1) {
   const n = pts.length / 2;
-  const grid = new Grid(cell);
+  const grid = new Grid(cell, aspect);
   for (let i = 0; i < n; i++) grid.add(i, pts[2 * i], pts[2 * i + 1]);
   const out = new Int32Array(n * k).fill(-1);
   const bestD = new Float64Array(k), bestI = new Int32Array(k);
   for (let i = 0; i < n; i++) {
     const x = pts[2 * i], y = pts[2 * i + 1];
     bestD.fill(Infinity); bestI.fill(-1);
-    const ci = Math.floor((x + 1) / cell), cj = Math.floor((y + 1) / cell);
+    const ci = Math.floor((x + 1) / cell), cj = Math.floor((y + grid.aspect) / cell);
     for (let ring = 0; ring < grid.n; ring++) {
       // stop once the ring is farther than the current k-th best
       if (bestI[k - 1] >= 0 && (ring - 1) * cell > Math.sqrt(bestD[k - 1])) break;
       for (let dj = -ring; dj <= ring; dj++) {
         const j = cj + dj;
-        if (j < 0 || j >= grid.n) continue;
+        if (j < 0 || j >= grid.ny) continue;
         const step = (Math.abs(dj) === ring) ? 1 : 2 * ring;
         for (let di = -ring; di <= ring; di += step || 1) {
           const ii = ci + di;
-          if (ii < 0 || ii >= grid.n) continue;
-          for (let id = grid.heads[j * grid.n + ii]; id >= 0; id = grid.next[id]) {
+          if (ii < 0 || ii >= grid.nx) continue;
+          for (let id = grid.heads[j * grid.nx + ii]; id >= 0; id = grid.next[id]) {
             if (id === i) continue;
             const dx = pts[2 * id] - x, dy = pts[2 * id + 1] - y, d = dx * dx + dy * dy;
             if (d >= bestD[k - 1]) continue;
@@ -198,16 +212,17 @@ function mooreOrder(k) {
 }
 
 /** Route through every point along a Moore curve, rotated so it starts at point 0. */
-function curveTour(pts) {
+function curveTour(pts, aspect = 1) {
   const n = pts.length / 2;
   const k = Math.max(3, Math.min(9, Math.ceil(Math.log2(Math.sqrt(n / 2)))));
   const side = 1 << k;
   const order = mooreOrder(k);
   const keyOf = i => {
     const cx = Math.min(side - 1, Math.max(0, Math.floor((pts[2 * i] + 1) / 2 * side)));
-    const cy = Math.min(side - 1, Math.max(0, Math.floor((pts[2 * i + 1] + 1) / 2 * side)));
+    const normalizedY = aspect > 1.001 ? pts[2 * i + 1] / aspect : pts[2 * i + 1];
+    const cy = Math.min(side - 1, Math.max(0, Math.floor((normalizedY + 1) / 2 * side)));
     // points sharing a cell are ordered by angle around its centre so they read as a small loop
-    const ax = (pts[2 * i] + 1) / 2 * side - cx - 0.5, ay = (pts[2 * i + 1] + 1) / 2 * side - cy - 0.5;
+    const ax = (pts[2 * i] + 1) / 2 * side - cx - 0.5, ay = (normalizedY + 1) / 2 * side - cy - 0.5;
     return order[cy * side + cx] + (Math.atan2(ay, ax) + Math.PI) / (2 * Math.PI + 1e-9) * 0.999;
   };
   const keys = new Float64Array(n);
@@ -220,9 +235,9 @@ function curveTour(pts) {
 }
 
 /** Nearest-neighbour route from point 0 through every point (open path). */
-function nearestTour(pts, cell) {
+function nearestTour(pts, cell, aspect = 1) {
   const n = pts.length / 2;
-  const grid = new Grid(cell);
+  const grid = new Grid(cell, aspect);
   // fill buckets in reverse so lists read in index order (determinism)
   for (let i = n - 1; i >= 0; i--) grid.add(i, pts[2 * i], pts[2 * i + 1]);
   const used = new Uint8Array(n);
@@ -230,23 +245,23 @@ function nearestTour(pts, cell) {
   let cur = 0;
   used[0] = 1;
   tour[0] = 0;
-  const cellCount = new Int32Array(grid.n * grid.n);
+  const cellCount = new Int32Array(grid.nx * grid.ny);
   for (let i = 0; i < n; i++) cellCount[grid.key(pts[2 * i], pts[2 * i + 1])]++;
   cellCount[grid.key(pts[0], pts[1])]--;
   for (let t = 1; t < n; t++) {
     const x = pts[2 * cur], y = pts[2 * cur + 1];
-    const ci = Math.floor((x + 1) / cell), cj = Math.floor((y + 1) / cell);
+    const ci = Math.floor((x + 1) / cell), cj = Math.floor((y + grid.aspect) / cell);
     let best = -1, bd = Infinity;
     for (let ring = 0; ring < grid.n * 2; ring++) {
       if (best >= 0 && (ring - 1) * cell > Math.sqrt(bd)) break;
       for (let dj = -ring; dj <= ring; dj++) {
         const j = cj + dj;
-        if (j < 0 || j >= grid.n) continue;
+        if (j < 0 || j >= grid.ny) continue;
         const step = Math.abs(dj) === ring ? 1 : 2 * ring;
         for (let di = -ring; di <= ring; di += step || 1) {
           const ii = ci + di;
-          if (ii < 0 || ii >= grid.n) continue;
-          const key = j * grid.n + ii;
+          if (ii < 0 || ii >= grid.nx) continue;
+          const key = j * grid.nx + ii;
           if (!cellCount[key]) continue;
           for (let id = grid.heads[key]; id >= 0; id = grid.next[id]) {
             if (used[id]) continue;
@@ -350,7 +365,7 @@ function spline(pts, order, step) {
  * wobble), optional hand drift, colour, dwell from curvature.
  * `thin` (optional array) marks points that belong to gestural connectors (drawn as a hairline).
  */
-function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, thin = null, press = null, extra = {} }) {
+function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, thin = null, press = null, aspect = field.aspect || 1, extra = {} }) {
   const L = { ...LINE_DEFAULTS, ...line };
   const count = base.length / 3;
   const data = new Float32Array(count * STRIDE);
@@ -358,19 +373,39 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
   if (colorFromPhoto) ensureFieldColor(field);
   const rgb = [0, 0, 0], wob = [0, 0];
   const wobble = Math.max(0, Math.min(1, L.wobble));
-  const wide = L.technique === 'wave' ? L.penWidth : L.weight;
-  const wMax = h * Math.min(0.92, wide), wMin = h * Math.min(wMax / h, L.technique === 'wave' ? L.penWidth : L.hairline);
-  let sAcc = 0, px = 0, py = 0;
+  // Keep the already-approved width-only Wander sizing exactly as it was.
+  const widths = L.technique === 'thickness'
+    ? { useWave: false, useWidth: true,
+        wMax: h * Math.min(0.92, L.weight),
+        wMin: h * Math.min(Math.min(0.92, L.weight), L.hairline),
+        aMax: 0 }
+    : lineWidths(L, h);
+  const { wMin, wMax, aMax } = widths;
+  const lambda = h * 0.9 / Math.max(0.25, L.frequency);
+  let sAcc = 0, phase = 0, px = 0, py = 0, prevBx = 0, prevBy = 0;
   for (let i = 0; i < count; i++) {
     const bx = base[3 * i], by = base[3 * i + 1], curv = base[3 * i + 2];
     let D = press ? press[i] : sampleField(field, bx, by);
-    if (fade > 0) D *= smoothstep(0, fade, edgeDistance(shape, bx, by));
+    if (fade > 0) D *= smoothstep(0, fade, edgeDistance(shape, bx, by, aspect));
+    const j0 = Math.max(0, i - 1), j1 = Math.min(count - 1, i + 1);
+    let tx = base[3 * j1] - base[3 * j0], ty = base[3 * j1 + 1] - base[3 * j0 + 1];
+    const tl = Math.hypot(tx, ty) || 1;
+    tx /= tl; ty /= tl;
+    if (i) phase += 2 * Math.PI * Math.hypot(bx - prevBx, by - prevBy) / lambda * (1 + 0.7 * D);
+    const wave = widths.useWave ? aMax * D * Math.sin(phase) : 0;
     wobbleOffset(bx, by, wobble * 0.6, seed, wob);
-    let x = bx + wob[0], y = by + wob[1];
-    // hand drift and gestural arcs must never leave the frame
-    if (shape === 'circle') { const r = Math.hypot(x, y); if (r > 0.999) { x *= 0.999 / r; y *= 0.999 / r; } }
-    else { x = Math.max(-0.999, Math.min(0.999, x)); y = Math.max(-0.999, Math.min(0.999, y)); }
-    let w = L.technique === 'wave' ? wMin : wMin + (wMax - wMin) * D;
+    let x = bx - ty * wave + wob[0], y = by + tx * wave + wob[1];
+    // Hand drift and the wave must remain within the chosen physical frame.
+    const inset = L.technique === 'thickness' ? 0.001 : Math.min(0.08, wMax * 0.5);
+    if (shape === 'circle') {
+      const r = Math.hypot(x, y), limit = 1 - inset;
+      if (r > limit) { x *= limit / r; y *= limit / r; }
+    } else {
+      x = Math.max(-1 + inset, Math.min(1 - inset, x));
+      const yLimit = aspect > 1.001 ? aspect - inset : 1 - inset;
+      y = Math.max(-yLimit, Math.min(yLimit, y));
+    }
+    let w = widths.useWidth ? wMin + (wMax - wMin) * D : wMin;
     // a hand never presses evenly: slow pressure drift along the line
     w *= 1 + 0.12 * Math.sin(sAcc * 23.0 + seed) * Math.sin(sAcc * 7.3 + 1.7 * seed);
     if (thin && thin[i]) w = Math.min(w, wMin * 1.2);
@@ -383,7 +418,7 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
       sampleColor(field, bx, by, rgb);
       colors[i * 4] = rgb[0]; colors[i * 4 + 1] = rgb[1]; colors[i * 4 + 2] = rgb[2]; colors[i * 4 + 3] = 255;
     }
-    px = x; py = y;
+    px = x; py = y; prevBx = bx; prevBy = by;
   }
   const total = data[(count - 1) * STRIDE + 3] || 1;
   const rings = Math.round(1 / h);
@@ -396,6 +431,80 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
 }
 
 /**
+ * Build the same point cloud and route as Wander, but use an explicitly selected corner profile.
+ * The original Wander entry point below is deliberately left untouched.
+ */
+function variationSpline(pts, order, step, profile) {
+  const smooth = spline(pts, order, step);
+  const linear = [];
+  const n = order.length;
+  const point = i => { const k = order[Math.max(0, Math.min(n - 1, i))]; return [pts[2 * k], pts[2 * k + 1]]; };
+  for (let i = 0; i < n - 1; i++) {
+    const a = point(i), b = point(i + 1);
+    const count = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+    for (let j = i === 0 ? 0 : 1; j <= count; j++) {
+      const t = j / count;
+      linear.push(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0);
+    }
+  }
+  const out = new Float64Array(smooth.length);
+  let px = 0, py = 0, angle = null;
+  for (let i = 0; i < smooth.length / 3; i++) {
+    const offset = i * 3;
+    const edge = Math.min(n - 2, Math.floor(i / Math.max(1, (smooth.length / 3 - 1) / (n - 1))));
+    let linearMix = profile === 'soft' ? 0.12 : profile === 'balanced' ? 0.42 : profile === 'angular' ? 0.78
+      : (edge % 2 ? 0.68 : 0.24);
+    const x = smooth[offset] * (1 - linearMix) + linear[offset] * linearMix;
+    const y = smooth[offset + 1] * (1 - linearMix) + linear[offset + 1] * linearMix;
+    let curvature = 0;
+    if (i) {
+      const nextAngle = Math.atan2(y - py, x - px);
+      if (angle !== null) {
+        let da = nextAngle - angle;
+        while (da > Math.PI) da -= 2 * Math.PI;
+        while (da < -Math.PI) da += 2 * Math.PI;
+        curvature = Math.abs(da) / Math.max(1e-6, Math.hypot(x - px, y - py));
+      }
+      angle = nextAngle;
+    }
+    out[offset] = x; out[offset + 1] = y; out[offset + 2] = curvature;
+    px = x; py = y;
+  }
+  return out;
+}
+
+/**
+ * Wander Variations: same darkness field, blue-noise points and space-filling route as Wander.
+ * Only the local corner treatment changes; it has no directional memory or coverage bias.
+ * Profiles: soft, balanced, angular and alternating.
+ */
+export function buildWanderVariations(field, line, free, opts = {}) {
+  const L = { ...LINE_DEFAULTS, ...line };
+  const F = { ...FREE_DEFAULTS, ...free };
+  const profile = ['soft', 'balanced', 'angular', 'alternating'].includes(F.variation) ? F.variation : 'balanced';
+  const detail = Math.max(12, Math.min(200, L.rings));
+  const aspect = Math.max(1, Number(field.aspect) || 1);
+  const hMin = 0.6 / detail * (opts.draft ? 1.4 : 1);
+  const hMax = hMin * 7;
+  const pts = stipple(field, {
+    hMin, hMax, gamma: 1.1, shape: F.shape, x0: F.x, y0: F.y, seed: F.seed | 0 || 1,
+    maxPoints: Math.min(60000, Math.floor(MAX_POINTS / 12)),
+  });
+  const cell = hMin * 2;
+  const tour = curveTour(pts, aspect);
+  const K = 10;
+  const nbr = knn(pts, K, cell, aspect);
+  twoOpt(pts, tour, nbr, K, (opts.draft ? 30 : 200) * tour.length);
+  const h = hMin * 1.15;
+  const step = Math.min(h / 3, 2 / field.G * 0.9);
+  const base = variationSpline(pts, tour, step, profile);
+  return toGeometry(field, { ...L, weight: Math.min(L.weight, 0.6), hairline: Math.max(0.1, L.hairline * 1.5) }, base, {
+    h, shape: F.shape, fade: Math.max(0, L.edgeFade) * h, seed: F.seed | 0 || 1,
+    aspect, colorFromPhoto: opts.colorFromPhoto, extra: { path: 'wander-variations', variation: profile, start: 'point' },
+  });
+}
+
+/**
  * Wander: one meandering, never-crossing line whose packing follows the photo's darkness.
  * @param opts { colorFromPhoto, draft } — draft uses fewer points for live gestures
  */
@@ -403,6 +512,7 @@ export function buildWander(field, line, free, opts = {}) {
   const L = { ...LINE_DEFAULTS, ...line };
   const F = { ...FREE_DEFAULTS, ...free };
   const detail = Math.max(12, Math.min(200, L.rings));
+  const aspect = Math.max(1, Number(field.aspect) || 1);
   // darkest areas: passes ~0.6 spiral-ring spacings apart; the lightest ~7x sparser
   const hMin = 0.6 / detail * (opts.draft ? 1.4 : 1);
   const hMax = hMin * 7;
@@ -411,10 +521,10 @@ export function buildWander(field, line, free, opts = {}) {
     maxPoints: Math.min(60000, Math.floor(MAX_POINTS / 12)),
   });
   const cell = hMin * 2;
-  // a space-filling curve has no long jumps; 2-opt then untangles it into an organic, non-crossing route
-  const tour = curveTour(pts);
+  // Keep the original space-filling route and 2-opt pass; only normalize the portrait Y range.
+  const tour = curveTour(pts, aspect);
   const K = 10;
-  const nbr = knn(pts, K, cell);
+  const nbr = knn(pts, K, cell, aspect);
   twoOpt(pts, tour, nbr, K, (opts.draft ? 30 : 200) * tour.length);
   // widths are relative to the densest packing, so dark passages stay lines, not a solid fill
   const h = hMin * 1.15;
@@ -422,7 +532,7 @@ export function buildWander(field, line, free, opts = {}) {
   const base = spline(pts, tour, step);
   return toGeometry(field, { ...L, weight: Math.min(L.weight, 0.6), hairline: Math.max(0.1, L.hairline * 1.5) }, new Float64Array(base), {
     h, shape: F.shape, fade: Math.max(0, L.edgeFade) * h, seed: F.seed | 0 || 1,
-    colorFromPhoto: opts.colorFromPhoto, extra: { path: 'wander', start: 'point' },
+    aspect, colorFromPhoto: opts.colorFromPhoto, extra: { path: 'wander', start: 'point' },
   });
 }
 

@@ -147,20 +147,27 @@ export function fromDrawable(drawable, name = 'image') {
   };
 }
 
-/** Initial framing: cover-fit the circle; portraits bias upward (faces live in the upper half);
- *  cut-outs (transparent PNGs) frame their opaque bounding box plus a margin. */
-export function autoCrop(img) {
+/** Initial framing: cover-fit the target sheet frame; portraits bias upward only as far as
+ *  the frame allows, so the top edge is always covered. Transparent cut-outs fit their bounds. */
+export function autoCrop(img, frameHeightOverWidth = 1) {
   const { width: w, height: h, alphaBox } = img;
+  const frameH = Math.max(0.1, Number(frameHeightOverWidth) || 1);
+  // Same source-pixel width used by rasterize(): square by default, narrower for a taller frame.
+  const frameWidth = Math.min(w, h / frameH);
   if (alphaBox) {
     const bw = (alphaBox.x1 - alphaBox.x0) * w, bh = (alphaBox.y1 - alphaBox.y0) * h;
-    const side = Math.max(bw, bh) * 1.12;
+    // The full opaque box plus margin must fit both frame dimensions.
+    const cropWidth = Math.max(bw, bh / frameH) * 1.12;
     return {
       x: (alphaBox.x0 + alphaBox.x1) / 2, y: (alphaBox.y0 + alphaBox.y1) / 2,
-      zoom: Math.max(0.35, Math.min(6, Math.min(w, h) / side)), rotation: 0,
+      zoom: Math.max(0.35, Math.min(6, frameWidth / cropWidth)), rotation: 0,
     };
   }
   const portrait = h > w * 1.15;
-  return { x: 0.5, y: portrait ? Math.max(0.5 * w / h, 0.42) : 0.5, zoom: 1, rotation: 0 };
+  // Preserve the historic 1:1 face bias (.42), but never move the frame above the source image.
+  // For a taller sheet, frameH * frameWidth / h is the minimum legal vertical centre.
+  const portraitY = Math.max(frameH * frameWidth / (2 * h), 0.42);
+  return { x: 0.5, y: portrait ? portraitY : 0.5, zoom: 1, rotation: 0 };
 }
 
 /** Encode the working image for session restore (small JPEG/WebP, keeps alpha when WebP is available). */
