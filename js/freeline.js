@@ -439,73 +439,75 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
 const SOFT_GAUSS_X = [0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363];
 const SOFT_GAUSS_W = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
 
-function softRoundLength(handle, cosTurn, sinTurn) {
-  let length = 0;
+function softRoundProjection(angle, overshoot) {
+  let projection = 0;
   for (let i = 0; i < SOFT_GAUSS_X.length; i++) {
     const x = SOFT_GAUSS_X[i];
     for (const t of [(1 - x) * 0.5, (1 + x) * 0.5]) {
-      const u = 1 - t;
-      const b0 = u * u * u * u;
-      const b1 = 4 * t * u * u * u;
-      const b2 = 6 * t * t * u * u;
-      const b3 = 4 * t * t * t * u;
-      const b4 = t * t * t * t;
-      const alongIn = handle * (b0 + b1);
-      const middle = (1 - 2 * handle) * b2;
-      const alongOut = handle * (b3 + b4);
-      const dx = 5 * (alongIn + middle * (1 + cosTurn) + alongOut * cosTurn);
-      const dy = 5 * (middle * sinTurn + alongOut * sinTurn);
-      length += SOFT_GAUSS_W[i] * 0.5 * Math.hypot(dx, dy);
+      const t2 = t * t, t3 = t2 * t;
+      const smooth = t3 * (10 + t * (-15 + 6 * t));
+      const bulge = Math.sin(2 * Math.PI * t) * Math.sin(Math.PI * t) ** 2;
+      const heading = angle * (smooth - 0.5) - overshoot * bulge;
+      projection += SOFT_GAUSS_W[i] * 0.5 * Math.cos(heading);
     }
   }
-  return length;
+  return projection;
 }
 
-function softRoundHandle(angle, cache) {
+function softRoundOvershoot(angle, cache) {
   const key = Math.round(angle * 500);
   if (cache.has(key)) return cache.get(key);
-  const a = key / 500, c = Math.cos(a), s = Math.sin(a);
-  let lo = 0, hi = 1;
-  for (let i = 0; i < 22; i++) {
+  const a = key / 500, target = Math.cos(a * 0.5);
+  let lo = 0, hi = 2;
+  for (let i = 0; i < 28; i++) {
     const mid = (lo + hi) * 0.5;
-    if (softRoundLength(mid, c, s) < 2) lo = mid;
+    if (softRoundProjection(a, mid) > target) lo = mid;
     else hi = mid;
   }
-  const ratio = (lo + hi) * 0.5;
-  cache.set(key, ratio);
-  return ratio;
+  const value = (lo + hi) * 0.5;
+  cache.set(key, value);
+  return value;
 }
 
-function softRoundPoint(t, p) {
-  const u = 1 - t;
-  const b0 = u * u * u * u * u;
-  const b1 = 5 * t * u * u * u * u;
-  const b2 = 10 * t * t * u * u * u;
-  const b3 = 10 * t * t * t * u * u;
-  const b4 = 5 * t * t * t * t * u;
-  const b5 = t * t * t * t * t;
-  return [
-    b0 * p[0] + b1 * p[2] + b2 * p[4] + b3 * p[6] + b4 * p[8] + b5 * p[10],
-    b0 * p[1] + b1 * p[3] + b2 * p[5] + b3 * p[7] + b4 * p[9] + b5 * p[11],
-  ];
-}
-
-function softRoundControls(x, y, ux, uy, vx, vy, distance, handle) {
-  const x0 = x - ux * distance, y0 = y - uy * distance;
-  const x5 = x + vx * distance, y5 = y + vy * distance;
-  return [
-    x0, y0,
-    x0 + ux * handle, y0 + uy * handle,
-    x0 + ux * 2 * handle, y0 + uy * 2 * handle,
-    x5 - vx * 2 * handle, y5 - vy * 2 * handle,
-    x5 - vx * handle, y5 - vy * handle,
-    x5, y5,
-  ];
+function softRoundHeading(t, angle, overshoot) {
+  const t2 = t * t, t3 = t2 * t;
+  const smooth = t3 * (10 + t * (-15 + 6 * t));
+  const bulge = Math.sin(2 * Math.PI * t) * Math.sin(Math.PI * t) ** 2;
+  return angle * smooth - overshoot * bulge;
 }
 
 /**
- * Round an ordered polyline without changing its waypoints, turn angles, or total length.
- * Each quintic transition replaces two straight legs of length d with a curve of length 2*d.
+ * Visit a constant-speed, symmetric turn whose curvature eases from zero, swells in the middle,
+ * and eases back to zero. Its integrated displacement matches the two tangent legs, and its
+ * travel length is exactly 2*distance. The small, controlled outward tangent overshoot is what
+ * makes those constraints compatible with a visibly round transition.
+ */
+function visitSoftRoundTurn(x, y, ux, uy, vx, vy, distance, angle, sign, spacing, visit) {
+  const length = 2 * distance;
+  const count = Math.max(2, Math.ceil(length / spacing));
+  const ds = length / count;
+  const overshoot = softRoundOvershoot(angle, visitSoftRoundTurn.cache);
+  let px = x - ux * distance, py = y - uy * distance;
+  for (let j = 1; j <= count; j++) {
+    const t = (j - 0.5) / count;
+    const heading = sign * softRoundHeading(t, angle, overshoot);
+    const c = Math.cos(heading), s = Math.sin(heading);
+    px += ds * (ux * c - uy * s);
+    py += ds * (uy * c + ux * s);
+    if (j === count) {
+      // The symmetry of the heading profile gives this endpoint analytically.
+      px = x + vx * distance;
+      py = y + vy * distance;
+    }
+    if (visit(px, py) === false) return false;
+  }
+  return true;
+}
+visitSoftRoundTurn.cache = new Map();
+
+/**
+ * Round an ordered polyline without changing its waypoints, turn angles, or transition length.
+ * Each rounded corner replaces two straight legs of length d with a smooth curve of length 2*d.
  * Adjacent corner windows are capped at 42% of each neighbouring edge, so they cannot overlap.
  */
 export function buildSoftRoundLine(pts, order, step, opts = {}) {
@@ -530,31 +532,28 @@ export function buildSoftRoundLine(pts, order, step, opts = {}) {
     if (len > 1e-12) { ux[i] = dx / len; uy[i] = dy / len; }
   }
 
-  const cuts = new Float64Array(n), handles = new Float64Array(n);
-  const cache = new Map();
+  const cuts = new Float64Array(n), angles = new Float64Array(n), signs = new Float64Array(n);
+  const cache = visitSoftRoundTurn.cache;
   for (let i = 1; i < n - 1; i++) {
     const cross = ux[i - 1] * uy[i] - uy[i - 1] * ux[i];
     const dot = ux[i - 1] * ux[i] + uy[i - 1] * uy[i];
-    const absAngle = Math.abs(Math.atan2(cross, dot));
-    if (absAngle < 0.003 || absAngle > Math.PI - 0.018) continue;
-    const minEdge = Math.min(edge[i - 1], edge[i]);
-    let distance = minEdge * 0.42;
+    const signedAngle = Math.atan2(cross, dot);
+    const angle = Math.abs(signedAngle);
+    if (angle < 0.003 || angle > Math.PI - 0.018) continue;
+    const distance = Math.min(edge[i - 1], edge[i]) * 0.42;
     if (distance < spacing * 0.5) continue;
-    const ratio = softRoundHandle(absAngle, cache);
-    let controls = null;
-    // Keep every rounded turn inside the selected paper frame.
-    for (let attempt = 0; attempt < 7 && distance >= spacing * 0.2; attempt++) {
-      const candidate = softRoundControls(x[i], y[i], ux[i - 1], uy[i - 1], ux[i], uy[i], distance, distance * ratio);
-      let inside = true;
-      // A Bezier curve stays inside the convex hull of its control points. Checking all six
-      // controls therefore guarantees the entire transition remains inside a convex paper frame.
-      for (let j = 0; j < 12; j += 2) {
-        if (!insideFrame(shape, candidate[j], candidate[j + 1], margin, aspect)) { inside = false; break; }
-      }
-      if (inside) { controls = candidate; break; }
-      distance *= 0.68;
+    const sign = Math.sign(signedAngle) || 1;
+    let d = distance, accepted = false;
+    for (let attempt = 0; attempt < 7 && d >= spacing * 0.2; attempt++) {
+      accepted = visitSoftRoundTurn(
+        x[i], y[i], ux[i - 1], uy[i - 1], ux[i], uy[i], d,
+        angle, sign, spacing,
+        (px, py) => insideFrame(shape, px, py, margin, aspect),
+      );
+      if (accepted) break;
+      d *= 0.68;
     }
-    if (controls) { cuts[i] = distance; handles[i] = distance * ratio; }
+    if (accepted) { cuts[i] = d; angles[i] = angle; signs[i] = sign; }
   }
 
   const coords = [];
@@ -580,12 +579,11 @@ export function buildSoftRoundLine(pts, order, step, opts = {}) {
     const exitX = x[i] + ux[i] * distance;
     const exitY = y[i] + uy[i] * distance;
     lineTo(entryX, entryY);
-    const controls = softRoundControls(x[i], y[i], ux[i - 1], uy[i - 1], ux[i], uy[i], distance, handles[i]);
-    const samples = Math.max(2, Math.ceil((2 * distance) / spacing));
-    for (let j = 1; j <= samples; j++) {
-      const q = softRoundPoint(j / samples, controls);
-      push(q[0], q[1]);
-    }
+    visitSoftRoundTurn(
+      x[i], y[i], ux[i - 1], uy[i - 1], ux[i], uy[i], distance,
+      angles[i], signs[i], spacing, push,
+    );
+    // Eliminate numerical integration drift at the final sample.
     const m = coords.length;
     coords[m - 2] = exitX;
     coords[m - 1] = exitY;
@@ -612,7 +610,6 @@ export function buildSoftRoundLine(pts, order, step, opts = {}) {
   }
   return out;
 }
-
 /**
  * Round profile for the Wander route. Point placement, ordering and density are identical to
  * Wander; only the local geometry around each corner is rebuilt.
