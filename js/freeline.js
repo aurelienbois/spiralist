@@ -373,7 +373,13 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
   if (colorFromPhoto) ensureFieldColor(field);
   const rgb = [0, 0, 0], wob = [0, 0];
   const wobble = Math.max(0, Math.min(1, L.wobble));
-  const widths = lineWidths(L, h);
+  // Keep the already-approved width-only Wander sizing exactly as it was.
+  const widths = L.technique === 'thickness'
+    ? { useWave: false, useWidth: true,
+        wMax: h * Math.min(0.92, L.weight),
+        wMin: h * Math.min(Math.min(0.92, L.weight), L.hairline),
+        aMax: 0 }
+    : lineWidths(L, h);
   const { wMin, wMax, aMax } = widths;
   const lambda = h * 0.9 / Math.max(0.25, L.frequency);
   let sAcc = 0, phase = 0, px = 0, py = 0, prevBx = 0, prevBy = 0;
@@ -390,7 +396,7 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
     wobbleOffset(bx, by, wobble * 0.6, seed, wob);
     let x = bx - ty * wave + wob[0], y = by + tx * wave + wob[1];
     // Hand drift and the wave must remain within the chosen physical frame.
-    const inset = Math.min(0.08, wMax * 0.5);
+    const inset = L.technique === 'thickness' ? 0.001 : Math.min(0.08, wMax * 0.5);
     if (shape === 'circle') {
       const r = Math.hypot(x, y), limit = 1 - inset;
       if (r > limit) { x *= limit / r; y *= limit / r; }
