@@ -267,7 +267,8 @@ export function buildMaze(field, line, maze, opts = {}) {
     wobbleOffset(bx, by, W.wobble, seed, wob);
     let x = bx - ty * (amp ? amp * Math.sin(phase) : 0) + wob[0];
     let y = by + tx * (amp ? amp * Math.sin(phase) : 0) + wob[1];
-    if (M.shape !== 'circle') {
+    // The historical 1:1 Maze path is left untouched; only portrait needs this edge guard.
+    if (M.shape !== 'circle' && tree.gridAspect > 1.001) {
       const halfWidth = W.wMax * 0.5;
       x = Math.max(-1 + halfWidth, Math.min(1 - halfWidth, x));
       y = Math.max(-tree.gridAspect + halfWidth, Math.min(tree.gridAspect - halfWidth, y));

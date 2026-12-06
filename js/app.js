@@ -770,8 +770,8 @@ $('sheetFormat').addEventListener('change', () => {
   const format = $('sheetFormat').value === 'portrait' ? 'portrait' : 'square';
   if (format === doc.format) return;
   if (format === 'portrait' && doc.mode !== 'artistic') { $('sheetFormat').value = doc.format; return; }
-  if (format === 'portrait' && !['spiral', 'maze'].includes(doc.line.path)) {
-    toast('Choose Spiral or Maze before switching to portrait format.');
+  if (format === 'portrait' && !['spiral', 'wander', 'maze'].includes(doc.line.path)) {
+    toast('Choose Spiral, Wander or Maze before switching to portrait format.');
     $('sheetFormat').value = doc.format;
     return;
   }
@@ -1003,8 +1003,8 @@ function showLineControls() {
 }
 const PATH_NAME = { spiral: 'Spiral', wander: 'Wander', contour: 'Contour', maze: 'Maze' };
 const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.path, v => {
-  if (doc.format === 'portrait' && v !== 'spiral' && v !== 'maze') {
-    toast('This path is not yet adapted to portrait sheets. Choose Spiral or Maze.');
+  if (doc.format === 'portrait' && !['spiral', 'wander', 'maze'].includes(v)) {
+    toast('This path is not yet adapted to portrait sheets. Choose Spiral, Wander or Maze.');
     pathSeg.set(doc.line.path);
     return;
   }

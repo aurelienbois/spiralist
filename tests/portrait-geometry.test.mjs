@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { buildRectSpiral, LINE_DEFAULTS, STRIDE } from '../js/spiral.js';
 import { buildMaze, MAZE_DEFAULTS } from '../js/maze.js';
+import { buildWander } from '../js/freeline.js';
 import { rasterFromRGBA, processTone, buildField } from '../js/tone.js';
 
 const W = 120, H = 160;
@@ -41,4 +42,28 @@ for (let i = 0; i < maze.n; i++) {
   assert.ok(x >= -1.05 && x <= 1.05);
   assert.ok(y >= -1.4 && y <= 1.4);
 }
+const wander = buildWander(field, { ...line, rings: 12, wobble: 0 }, {
+  shape: 'square', x: 0, y: 0, seed: 7,
+}, { draft: true });
+assert.equal(wander.path, 'wander');
+assert.ok(wander.n > 100, 'portrait Wander should generate a full route');
+minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+for (let i = 0; i < wander.n; i++) {
+  const x = wander.data[i * STRIDE], y = wander.data[i * STRIDE + 1];
+  assert.ok(Number.isFinite(x) && Number.isFinite(y));
+  minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+  minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+}
+assert.ok(maxY - minY > (maxX - minX) * 1.1, 'portrait Wander should use the extra vertical frame');
+assert.ok(minY < -1 && maxY > 1, 'portrait Wander must use the extra vertical frame');
+assert.ok(minY >= -1.34 && maxY <= 1.34, 'portrait Wander must remain inside the sheet');
+
+const squareRaster = rasterFromRGBA(rgba.slice(0, W * W * 4), W, W);
+const squareTone = processTone(squareRaster, { auto: false, detail: 0, contrast: 0, brightness: 0, darkness: 0 });
+const squareField = buildField(squareRaster, squareTone.L, { rings: 24 });
+const squareMaze = buildMaze(squareField, line, {
+  ...MAZE_DEFAULTS, shape: 'square', x: 0, y: 0, flow: 0.2, seed: 7,
+});
+assert.equal(squareMaze.grid.rows, squareMaze.grid.cols, '1:1 Maze must keep its original square grid');
+
 console.log('portrait generation: ok');
