@@ -66,4 +66,15 @@ const squareMaze = buildMaze(squareField, line, {
 });
 assert.equal(squareMaze.grid.rows, squareMaze.grid.cols, '1:1 Maze must keep its original square grid');
 
+const squareWander = buildWander(squareField, { ...line, rings: 12, wobble: 0 }, {
+  shape: 'square', x: 0, y: 0, seed: 7,
+}, { draft: true });
+assert.equal(squareWander.path, 'wander');
+assert.ok(squareWander.n > 100, '1:1 Wander should still generate its route');
+for (let i = 0; i < squareWander.n; i++) {
+  const x = squareWander.data[i * STRIDE], y = squareWander.data[i * STRIDE + 1];
+  assert.ok(Number.isFinite(x) && Number.isFinite(y));
+  assert.ok(Math.abs(x) <= 1 && Math.abs(y) <= 1, '1:1 Wander must remain inside its original square');
+}
+
 console.log('portrait generation: ok');

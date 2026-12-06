@@ -11,14 +11,14 @@
 //             from one outline to the next with thin gestural strokes, never lifting the pen.
 //
 // Both return the spiral's geometry format (spiral.js), so rendering, pacing, film and export work
-// unchanged. Coordinates: circle units, the art square is [-1,1]^2 (optionally masked to a circle).
+// unchanged. Coordinates use physical paper-width units: x is [-1,1], and portrait y is [-aspect,aspect].
 
 import { sampleField, sampleColor, ensureFieldColor, boxBlur, boxRadiusForSigma } from './tone.js';
 import { STRIDE, MAX_POINTS, LINE_DEFAULTS, wobbleOffset, finishGeometry } from './spiral.js';
 
 export const FREE_DEFAULTS = Object.freeze({
   shape: 'square',   // 'square' | 'circle'
-  x: 0, y: 0,        // start point, circle units
+  x: 0, y: 0,        // start point, physical paper-width units
   seed: 1,
   flow: 0.8,         // maze only: corridors follow the photo's contours
 });
