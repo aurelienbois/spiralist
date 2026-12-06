@@ -76,6 +76,30 @@ assert.ok(maxY - minY > (maxX - minX) * 1.1, 'portrait Wander should use the ext
 assert.ok(minY < -1 && maxY > 1, 'portrait Wander must use the extra vertical frame');
 assert.ok(minY >= -1.34 && maxY <= 1.34, 'portrait Wander must remain inside the sheet');
 
+// Wave offsets the Wander route laterally; Both combines the wave with variable stroke width.
+const waveLine = { ...line, technique: 'wave', penWidth: 0.22, amplitude: 0.9, frequency: 1.25 };
+const bothLine = { ...waveLine, technique: 'both' };
+const widthLine = { ...line, technique: 'thickness' };
+const wave = buildWander(field, waveLine, { shape: 'square', x: 0, y: 0, seed: 7 }, { draft: true });
+const both = buildWander(field, bothLine, { shape: 'square', x: 0, y: 0, seed: 7 }, { draft: true });
+const widthOnly = buildWander(field, widthLine, { shape: 'square', x: 0, y: 0, seed: 7 }, { draft: true });
+assert.equal(wave.technique, 'wave');
+assert.equal(both.technique, 'both');
+assert.equal(wave.n, widthOnly.n);
+assert.equal(both.n, widthOnly.n);
+let waveDelta = 0, bothWidthDelta = 0, widthRange = 0;
+for (let i = 0; i < wave.n; i++) {
+  const o = i * STRIDE;
+  waveDelta = Math.max(waveDelta, Math.hypot(wave.data[o] - widthOnly.data[o], wave.data[o + 1] - widthOnly.data[o + 1]));
+  bothWidthDelta = Math.max(bothWidthDelta, Math.abs(both.data[o + 2] - wave.data[o + 2]));
+  widthRange = Math.max(widthRange, widthOnly.data[o + 2]);
+  assert.ok(Number.isFinite(wave.data[o]) && Number.isFinite(wave.data[o + 1]) && Number.isFinite(wave.data[o + 2]));
+  assert.ok(Number.isFinite(both.data[o]) && Number.isFinite(both.data[o + 1]) && Number.isFinite(both.data[o + 2]));
+}
+assert.ok(waveDelta > 1e-4, 'Wander wave must displace the route');
+assert.ok(bothWidthDelta > 1e-5, 'Wander both must vary stroke width as well as wave');
+assert.ok(widthRange > 0, 'Wander width technique must retain a visible stroke');
+
 const squareRaster = rasterFromRGBA(rgba.slice(0, W * W * 4), W, W);
 const squareTone = processTone(squareRaster, { auto: false, detail: 0, contrast: 0, brightness: 0, darkness: 0 });
 const squareField = buildField(squareRaster, squareTone.L, { rings: 24 });
