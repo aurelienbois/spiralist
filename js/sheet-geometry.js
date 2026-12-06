@@ -53,10 +53,10 @@ export function getArtBounds(format = 'square', margins = DEFAULT_MARGINS) {
   const height = Math.max(0.1, h * (1 - top - bottom));
   return {
     x, y, width, height,
-    xMin: (x - 0.5) * 2 / 0.84,
-    xMax: (x + width - 0.5) * 2 / 0.84,
-    yMin: (y - h / 2) * 2 / 0.84,
-    yMax: (y + height - h / 2) * 2 / 0.84,
+    xMin: (x - 0.5) * 2 / width,
+    xMax: (x + width - 0.5) * 2 / width,
+    yMin: (y - h / 2) * 2 / width,
+    yMax: (y + height - h / 2) * 2 / width,
     centerX: x + width / 2,
     centerY: y + height / 2,
   };
@@ -66,11 +66,13 @@ export function getArtBounds(format = 'square', margins = DEFAULT_MARGINS) {
 // of the sheet width. The vertical centre is measured in sheet-width units, not CSS pixels.
 export function getSheetLayout(format = 'square', artWidth = 0.84) {
   const h = getSheetFormat(format).height / getSheetFormat(format).width;
-  const r = artWidth / 2;
-  const bounds = getArtBounds(format);
+  const art = clamp(Number(artWidth) || 0.84, 0.1, 0.9);
+  const r = art / 2;
+  const margin = (1 - art) / 2;
+  const bounds = getArtBounds(format, { ...DEFAULT_MARGINS, left: margin, right: margin });
   return {
     cx: 0.5, cy: h / 2, r,
-    width: artWidth, height: artWidth * h,
+    width: art, height: art * h,
     xMin: -r, xMax: r, yMin: -r * h, yMax: r * h,
     bounds,
   };
