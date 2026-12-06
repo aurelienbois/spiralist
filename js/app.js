@@ -780,8 +780,8 @@ $('sheetFormat').addEventListener('change', () => {
   const format = $('sheetFormat').value === 'portrait' ? 'portrait' : 'square';
   if (format === doc.format) return;
   if (format === 'portrait' && doc.mode !== 'artistic') { $('sheetFormat').value = doc.format; return; }
-  if (format === 'portrait' && !['spiral', 'wander', 'maze'].includes(doc.line.path)) {
-    toast('Choose Spiral, Wander or Maze before switching to portrait format.');
+  if (format === 'portrait' && !['spiral', 'wander', 'wander-variations', 'maze'].includes(doc.line.path)) {
+    toast('Choose Spiral, Wander, Wander Variations or Maze before switching to portrait format.');
     $('sheetFormat').value = doc.format;
     return;
   }
