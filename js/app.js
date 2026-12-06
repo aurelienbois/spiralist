@@ -769,6 +769,12 @@ $('btnRedo').addEventListener('click', () => { const l = history.redoLabel; rest
 $('sheetFormat').addEventListener('change', () => {
   const format = $('sheetFormat').value === 'portrait' ? 'portrait' : 'square';
   if (format === doc.format) return;
+  if (format === 'portrait' && doc.mode !== 'artistic') { $('sheetFormat').value = doc.format; return; }
+  if (format === 'portrait' && !['spiral', 'maze'].includes(doc.line.path)) {
+    toast('Choose Spiral or Maze before switching to portrait format.');
+    $('sheetFormat').value = doc.format;
+    return;
+  }
   change(d => { d.format = format; }, { label: 'Sheet format', level: 'geom', thumbs: true });
 });
 

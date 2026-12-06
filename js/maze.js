@@ -265,8 +265,13 @@ export function buildMaze(field, line, maze, opts = {}) {
     phase += 2 * Math.PI * travel / lambda * density;
     const amp = W.useWave ? W.aMax * D : 0;
     wobbleOffset(bx, by, W.wobble, seed, wob);
-    const x = bx - ty * (amp ? amp * Math.sin(phase) : 0) + wob[0];
-    const y = by + tx * (amp ? amp * Math.sin(phase) : 0) + wob[1];
+    let x = bx - ty * (amp ? amp * Math.sin(phase) : 0) + wob[0];
+    let y = by + tx * (amp ? amp * Math.sin(phase) : 0) + wob[1];
+    if (M.shape !== 'circle') {
+      const halfWidth = W.wMax * 0.5;
+      x = Math.max(-1 + halfWidth, Math.min(1 - halfWidth, x));
+      y = Math.max(-tree.gridAspect + halfWidth, Math.min(tree.gridAspect - halfWidth, y));
+    }
     let w = W.useWidth ? W.wMin + (W.wMax - W.wMin) * D : W.wMin;
     // inside a corner the stroke must not fold over itself
     if (curv > 0) w = Math.min(w, 1.8 / curv);
