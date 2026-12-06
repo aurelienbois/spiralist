@@ -14,7 +14,7 @@
 // unchanged. Coordinates use physical paper-width units: x is [-1,1], and portrait y is [-aspect,aspect].
 
 import { sampleField, sampleColor, ensureFieldColor, boxBlur, boxRadiusForSigma } from './tone.js';
-import { STRIDE, MAX_POINTS, LINE_DEFAULTS, wobbleOffset, finishGeometry } from './spiral.js';
+import { STRIDE, MAX_POINTS, LINE_DEFAULTS, wobbleOffset, finishGeometry, lineWidths } from './spiral.js';
 
 export const FREE_DEFAULTS = Object.freeze({
   shape: 'square',   // 'square' | 'circle'
@@ -373,23 +373,33 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
   if (colorFromPhoto) ensureFieldColor(field);
   const rgb = [0, 0, 0], wob = [0, 0];
   const wobble = Math.max(0, Math.min(1, L.wobble));
-  const wide = L.technique === 'wave' ? L.penWidth : L.weight;
-  const wMax = h * Math.min(0.92, wide), wMin = h * Math.min(wMax / h, L.technique === 'wave' ? L.penWidth : L.hairline);
-  let sAcc = 0, px = 0, py = 0;
+  const widths = lineWidths(L, h);
+  const { wMin, wMax, aMax } = widths;
+  const lambda = h * 0.9 / Math.max(0.25, L.frequency);
+  let sAcc = 0, phase = 0, px = 0, py = 0, prevBx = 0, prevBy = 0;
   for (let i = 0; i < count; i++) {
     const bx = base[3 * i], by = base[3 * i + 1], curv = base[3 * i + 2];
     let D = press ? press[i] : sampleField(field, bx, by);
     if (fade > 0) D *= smoothstep(0, fade, edgeDistance(shape, bx, by, aspect));
+    const j0 = Math.max(0, i - 1), j1 = Math.min(count - 1, i + 1);
+    let tx = base[3 * j1] - base[3 * j0], ty = base[3 * j1 + 1] - base[3 * j0 + 1];
+    const tl = Math.hypot(tx, ty) || 1;
+    tx /= tl; ty /= tl;
+    if (i) phase += 2 * Math.PI * Math.hypot(bx - prevBx, by - prevBy) / lambda * (1 + 0.7 * D);
+    const wave = widths.useWave ? aMax * D * Math.sin(phase) : 0;
     wobbleOffset(bx, by, wobble * 0.6, seed, wob);
-    let x = bx + wob[0], y = by + wob[1];
-    // Hand drift and gestural arcs must never leave the chosen frame.
-    if (shape === 'circle') { const r = Math.hypot(x, y); if (r > 0.999) { x *= 0.999 / r; y *= 0.999 / r; } }
-    else {
-      x = Math.max(-0.999, Math.min(0.999, x));
-      const yLimit = aspect > 1.001 ? aspect - 0.001 : 0.999;
+    let x = bx - ty * wave + wob[0], y = by + tx * wave + wob[1];
+    // Hand drift and the wave must remain within the chosen physical frame.
+    const inset = Math.min(0.08, wMax * 0.5);
+    if (shape === 'circle') {
+      const r = Math.hypot(x, y), limit = 1 - inset;
+      if (r > limit) { x *= limit / r; y *= limit / r; }
+    } else {
+      x = Math.max(-1 + inset, Math.min(1 - inset, x));
+      const yLimit = aspect > 1.001 ? aspect - inset : 1 - inset;
       y = Math.max(-yLimit, Math.min(yLimit, y));
     }
-    let w = L.technique === 'wave' ? wMin : wMin + (wMax - wMin) * D;
+    let w = widths.useWidth ? wMin + (wMax - wMin) * D : wMin;
     // a hand never presses evenly: slow pressure drift along the line
     w *= 1 + 0.12 * Math.sin(sAcc * 23.0 + seed) * Math.sin(sAcc * 7.3 + 1.7 * seed);
     if (thin && thin[i]) w = Math.min(w, wMin * 1.2);
@@ -402,7 +412,7 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
       sampleColor(field, bx, by, rgb);
       colors[i * 4] = rgb[0]; colors[i * 4 + 1] = rgb[1]; colors[i * 4 + 2] = rgb[2]; colors[i * 4 + 3] = 255;
     }
-    px = x; py = y;
+    px = x; py = y; prevBx = bx; prevBy = by;
   }
   const total = data[(count - 1) * STRIDE + 3] || 1;
   const rings = Math.round(1 / h);
