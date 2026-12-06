@@ -468,7 +468,7 @@ function layoutStage() {
   } else if (welcome) {
     // the welcome card sits below the sheet instead of covering the drawing
     const cardH = $('welcome').offsetHeight || 250;
-    side = Math.min(w - 96, h - cardH - 22 - 20 - 20);
+    side = Math.min(w - 96, (h - cardH - 22 - 20 - 20) * aspect);
   } else {
     side = Math.min(w - 96, (h - 150) * aspect);
   }
