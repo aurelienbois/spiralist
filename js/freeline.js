@@ -431,6 +431,80 @@ function toGeometry(field, line, base, { h, shape, fade, seed, colorFromPhoto, t
 }
 
 /**
+ * Build the same point cloud and route as Wander, but use an explicitly selected corner profile.
+ * The original Wander entry point below is deliberately left untouched.
+ */
+function variationSpline(pts, order, step, profile) {
+  const smooth = spline(pts, order, step);
+  const linear = [];
+  const n = order.length;
+  const point = i => { const k = order[Math.max(0, Math.min(n - 1, i))]; return [pts[2 * k], pts[2 * k + 1]]; };
+  for (let i = 0; i < n - 1; i++) {
+    const a = point(i), b = point(i + 1);
+    const count = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+    for (let j = i === 0 ? 0 : 1; j <= count; j++) {
+      const t = j / count;
+      linear.push(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0);
+    }
+  }
+  const out = new Float64Array(smooth.length);
+  let px = 0, py = 0, angle = null;
+  for (let i = 0; i < smooth.length / 3; i++) {
+    const offset = i * 3;
+    const edge = Math.min(n - 2, Math.floor(i / Math.max(1, (smooth.length / 3 - 1) / (n - 1))));
+    let linearMix = profile === 'soft' ? 0.12 : profile === 'balanced' ? 0.42 : profile === 'angular' ? 0.78
+      : (edge % 2 ? 0.68 : 0.24);
+    const x = smooth[offset] * (1 - linearMix) + linear[offset] * linearMix;
+    const y = smooth[offset + 1] * (1 - linearMix) + linear[offset + 1] * linearMix;
+    let curvature = 0;
+    if (i) {
+      const nextAngle = Math.atan2(y - py, x - px);
+      if (angle !== null) {
+        let da = nextAngle - angle;
+        while (da > Math.PI) da -= 2 * Math.PI;
+        while (da < -Math.PI) da += 2 * Math.PI;
+        curvature = Math.abs(da) / Math.max(1e-6, Math.hypot(x - px, y - py));
+      }
+      angle = nextAngle;
+    }
+    out[offset] = x; out[offset + 1] = y; out[offset + 2] = curvature;
+    px = x; py = y;
+  }
+  return out;
+}
+
+/**
+ * Wander Variations: same darkness field, blue-noise points and space-filling route as Wander.
+ * Only the local corner treatment changes; it has no directional memory or coverage bias.
+ * Profiles: soft, balanced, angular and alternating.
+ */
+export function buildWanderVariations(field, line, free, opts = {}) {
+  const L = { ...LINE_DEFAULTS, ...line };
+  const F = { ...FREE_DEFAULTS, ...free };
+  const profile = ['soft', 'balanced', 'angular', 'alternating'].includes(F.variation) ? F.variation : 'balanced';
+  const detail = Math.max(12, Math.min(200, L.rings));
+  const aspect = Math.max(1, Number(field.aspect) || 1);
+  const hMin = 0.6 / detail * (opts.draft ? 1.4 : 1);
+  const hMax = hMin * 7;
+  const pts = stipple(field, {
+    hMin, hMax, gamma: 1.1, shape: F.shape, x0: F.x, y0: F.y, seed: F.seed | 0 || 1,
+    maxPoints: Math.min(60000, Math.floor(MAX_POINTS / 12)),
+  });
+  const cell = hMin * 2;
+  const tour = curveTour(pts, aspect);
+  const K = 10;
+  const nbr = knn(pts, K, cell, aspect);
+  twoOpt(pts, tour, nbr, K, (opts.draft ? 30 : 200) * tour.length);
+  const h = hMin * 1.15;
+  const step = Math.min(h / 3, 2 / field.G * 0.9);
+  const base = variationSpline(pts, tour, step, profile);
+  return toGeometry(field, { ...L, weight: Math.min(L.weight, 0.6), hairline: Math.max(0.1, L.hairline * 1.5) }, base, {
+    h, shape: F.shape, fade: Math.max(0, L.edgeFade) * h, seed: F.seed | 0 || 1,
+    aspect, colorFromPhoto: opts.colorFromPhoto, extra: { path: 'wander-variations', variation: profile, start: 'point' },
+  });
+}
+
+/**
  * Wander: one meandering, never-crossing line whose packing follows the photo's darkness.
  * @param opts { colorFromPhoto, draft } — draft uses fewer points for live gestures
  */

@@ -11,7 +11,7 @@ import { rasterize, processTone, buildField, TONE_DEFAULTS, CROP_DEFAULTS, cropD
 import { buildSpiral, buildRectSpiral, LINE_DEFAULTS, indexAt, headAt, printedLength, previewStroke, STRIDE } from './spiral.js';
 import { getSheetLayout, getRasterDimensions, cropFrameWidth } from './sheet-geometry.js';
 import { buildMaze } from './maze.js';
-import { buildWander, buildContour, FREE_DEFAULTS } from './freeline.js';
+import { buildWander, buildWanderVariations, buildContour, FREE_DEFAULTS } from './freeline.js';
 import { BRUSHES, PAPERS, LOOKS, brushById, paperById, lookById, inkMode, hexToRgb, luminance, contrastRatio, SHEET_MM, REAL_TOOLS, realToolFor, LINE_TOOLS, lineToolFor } from './materials.js';
 import { lightById } from './papers.js';
 import { REAL_STYLES, SHEETS, realStyleById, autoSheet, sheetFit, fitManualSheet, realFieldRings, formatHand, formatMm, formatSheet, LAYOUT_R } from './real/index.js';
@@ -79,7 +79,8 @@ function mergeDoc(d) {
   if (!d) return base;
   const out = { ...base, ...d, line: { ...base.line, ...d.line }, tone: { ...base.tone, ...d.tone }, crop: { ...base.crop },
     free: { ...base.free, ...(d.free || d.maze) } };
-  if (!['spiral', 'wander', 'contour', 'maze'].includes(out.line.path)) out.line.path = 'spiral';
+  if (!['spiral', 'wander', 'wander-variations', 'contour', 'maze'].includes(out.line.path)) out.line.path = 'spiral';
+  if (!['soft', 'balanced', 'angular', 'alternating'].includes(out.free.variation)) out.free.variation = 'balanced';
   if (!BRUSHES.some(b => b.id === out.brush)) out.brush = base.brush;
   if (!PAPERS.some(p => p.id === out.paper)) out.paper = base.paper;
   if (!/^#[0-9a-f]{6}$/i.test(out.ink)) out.ink = base.ink;
@@ -282,6 +283,7 @@ function setBuilding(on, label = 'Drawing the line…') {
 function buildPath(path, field, line, free, opts = {}) {
   if (path === 'maze') return buildMaze(field, line, free, opts);
   if (path === 'wander') return buildWander(field, line, free, opts);
+  if (path === 'wander-variations') return buildWanderVariations(field, line, free, opts);
   if (path === 'contour') return buildContour(field, line, free, opts);
   if (field.aspect > 1.001) return buildRectSpiral(field, line, opts);
   return buildSpiral(field, line, opts);
@@ -993,16 +995,18 @@ function buildLineSliders() {
 const PATH_HELP = {
   spiral: 'One line spirals out from the centre of the circle.',
   wander: 'One line wanders in unexpected directions from the point you choose, packing tighter where the photo is dark.',
+  'wander-variations': 'The same single-line Wander route, with a different treatment of each turn.',
   contour: 'A continuous-line drawing: one line traces the outlines, gliding from shape to shape.',
   maze: 'One line winds through a maze that grows from the point you choose.',
 };
-const DETAIL_LABEL = { spiral: 'Rings', wander: 'Density', contour: 'Detail', maze: 'Corridors' };
+const DETAIL_LABEL = { spiral: 'Rings', wander: 'Density', 'wander-variations': 'Density', contour: 'Detail', maze: 'Corridors' };
 function showLineControls() {
   const t = doc.line.technique;
   const path = doc.line.path;
   const free = path !== 'spiral';
   const maze = path === 'maze';
   $('mazeCtl').hidden = !free;
+  $('wanderVariationCtl').hidden = path !== 'wander-variations';
   $('spinRow').hidden = free;
   for (const el of document.querySelectorAll('.maze-only')) el.hidden = !maze;
   $('pathHelp').textContent = PATH_HELP[path];
@@ -1020,9 +1024,9 @@ function showLineControls() {
   lineSliders.hairline.el.hidden = t === 'wave';
   $('techHelp').textContent = TECH_HELP[t];
 }
-const PATH_NAME = { spiral: 'Spiral', wander: 'Wander', contour: 'Contour', maze: 'Maze' };
+const PATH_NAME = { spiral: 'Spiral', wander: 'Wander', 'wander-variations': 'Wander Variations', contour: 'Contour', maze: 'Maze' };
 const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.path, v => {
-  if (doc.format === 'portrait' && !['spiral', 'wander', 'maze'].includes(v)) {
+  if (doc.format === 'portrait' && !['spiral', 'wander', 'wander-variations', 'maze'].includes(v)) {
     toast('This path is not yet adapted to portrait sheets. Choose Spiral, Wander or Maze.');
     pathSeg.set(doc.line.path);
     return;
@@ -1038,6 +1042,8 @@ const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.p
 });
 const shapeSeg = bindSeg(document.querySelector('[data-bind="shape"]'), doc.free.shape, v =>
   change(d => { d.free.shape = v; }, { label: `Maze: ${v}`, thumbs: true }));
+const wanderVariationSeg = bindSeg(document.querySelector('[data-bind="wanderVariation"]'), doc.free.variation || 'balanced', v =>
+  change(d => { d.free.variation = v; }, { label: `Wander Variations: ${v}`, thumbs: true }));
 $('btnNewMaze').addEventListener('click', () => change(d => { d.free.seed = ((d.free.seed || 1) % 9973) + 1; }, { label: 'New layout', thumbs: true }));
 const mazeSliders = {};
 {

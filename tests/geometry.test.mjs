@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { rasterFromRGBA, processTone, buildField, levels, boxBlur, boxRadiusForSigma, sampleField, TONE_DEFAULTS, coverageTarget } from '../js/tone.js';
 import { buildMaze, growMaze } from '../js/maze.js';
-import { buildWander, buildContour } from '../js/freeline.js';
+import { buildWander, buildWanderVariations, buildContour } from '../js/freeline.js';
 import { buildSpiral, indexAt, headAt, progressAt, pacingTable, previewStroke, STRIDE, LINE_DEFAULTS, MAX_POINTS, printedLength } from '../js/spiral.js';
 
 let failures = 0;
@@ -398,6 +398,27 @@ test('wander: darker areas get more line (packing follows tone)', () => {
   }
   const areaDark = Math.PI * 0.25 * 0.25, areaLight = 0.4 * 0.4;
   assert.ok(dark / areaDark > 2 * light / areaLight, `dark ${(dark / areaDark).toFixed(1)} vs light ${(light / areaLight).toFixed(1)}`);
+});
+
+test('wander variations: deterministic profiles, continuous monotone geometry in square and portrait', () => {
+  for (const aspect of [1, 4 / 3]) {
+    const f = { ...field, aspect };
+    for (const variation of ['soft', 'balanced', 'angular', 'alternating']) {
+      const opts = { ...LINE_DEFAULTS, rings: 24, wobble: 0 };
+      const a = buildWanderVariations(f, opts, { seed: 11, variation });
+      const b = buildWanderVariations(f, opts, { seed: 11, variation });
+      assert.equal(a.path, 'wander-variations');
+      assert.equal(a.variation, variation);
+      assert.equal(a.n, b.n);
+      assert.deepEqual(Array.from(a.data.subarray(0, 300)), Array.from(b.data.subarray(0, 300)));
+      assert.ok(a.n > 500 && a.n <= MAX_POINTS, `n=${a.n}`);
+      for (let i = 1; i < a.n; i++) {
+        const o = i * STRIDE, p = o - STRIDE;
+        assert.ok(a.data[o + 3] >= a.data[p + 3] - 1e-6, 'arc length must be monotone');
+        assert.ok(Math.hypot(a.data[o] - a.data[p], a.data[o + 1] - a.data[p + 1]) > 1e-9, 'no duplicate consecutive points');
+      }
+    }
+  }
 });
 
 test('wander + contour: deterministic per seed', () => {
