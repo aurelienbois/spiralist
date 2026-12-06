@@ -1007,8 +1007,8 @@ function showLineControls() {
   for (const el of document.querySelectorAll('.maze-only')) el.hidden = !maze;
   $('pathHelp').textContent = PATH_HELP[path];
   lineSliders.rings.el.querySelector('label').textContent = DETAIL_LABEL[path];
-  // wave squiggles only make sense on a regular path; free lines already wander
-  for (const b of document.querySelectorAll('[data-bind="technique"] [role="radio"]')) b.disabled = (path === 'wander' || path === 'contour') && b.dataset.v !== 'thickness';
+  // Wander supports wave displacement as a distinct technique; Contour keeps a solid stroke.
+  for (const b of document.querySelectorAll('[data-bind="technique"] [role="radio"]')) b.disabled = path === 'contour' && b.dataset.v !== 'thickness';
   lineSliders.edgeFade.el.querySelector('label').textContent = 'Edge fade';
   // the pen always starts at the chosen point in a maze; "draw from" only means something for spirals
   for (const b of document.querySelectorAll('[data-bind="start"] [role="radio"]')) b.disabled = free;
@@ -1029,8 +1029,8 @@ const pathSeg = bindSeg(document.querySelector('[data-bind="path"]'), doc.line.p
   }
   change(d => {
     d.line.path = v;
-    // free lines need a solid stroke; the wave technique is kept for spirals and mazes
-    if ((v === 'wander' || v === 'contour') && d.line.technique !== 'thickness') d.line.technique = 'thickness';
+    // Contour is built as a solid continuous outline; Wander supports Width, Wave and Both.
+    if (v === 'contour' && d.line.technique !== 'thickness') d.line.technique = 'thickness';
   }, { label: PATH_NAME[v], thumbs: true });
   announce(v === 'spiral' ? 'Spiral path' : `${PATH_NAME[v]} path. Choose a start point on the sheet.`);
   if (v !== 'spiral') picking.flash = performance.now() + 1800;
