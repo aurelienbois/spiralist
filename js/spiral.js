@@ -291,7 +291,7 @@ export function buildRectSpiral(field, line, opts = {}) {
     }
     px = x; py = y;
   }
-  if (L.start === 'edge') reverseInPlace(data, colors, n);
+  if (L.start !== 'edge') reverseInPlace(data, colors, n);
   return finishGeometry({
     n, data, colors, rings, spacing: d, technique: L.technique,
     maxWidth: W.wMax, minWidth: W.wMin, penWidth: L.technique === 'wave' ? W.wMin : null,
