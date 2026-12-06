@@ -16,7 +16,7 @@ const p = paperToNormalized(100, 200, { widthMm: 200 });
 assert.deepEqual(p, { x: 0.5, y: 1 });
 assert.deepEqual(normalizedToPaper(p.x, p.y, { widthMm: 200 }), { xMm: 100, yMm: 200 });
 const square = getArtBounds('square'), portrait = getArtBounds('portrait');
-assert.equal(square.width, 0.84);
+assert.ok(Math.abs(square.width - 0.84) < 1e-12);
 assert.ok(Math.abs(portrait.height / square.height - 4 / 3) < 1e-12);
 assert.ok(Math.abs(square.xMin + 1) < 1e-12 && Math.abs(square.xMax - 1) < 1e-12);
 assert.ok(Math.abs(portrait.yMin + 4 / 3) < 1e-12 && Math.abs(portrait.yMax - 4 / 3) < 1e-12);
