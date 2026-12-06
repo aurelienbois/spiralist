@@ -36,6 +36,7 @@ assert.ok(minY < -1 && maxY > 1, 'portrait geometry must use the extra vertical 
 const maze = buildMaze(field, line, { ...MAZE_DEFAULTS, shape: 'square', x: 0, y: 0, flow: 0.2, seed: 7 });
 assert.equal(maze.data.length, maze.n * STRIDE);
 assert.ok(maze.grid.rows > maze.grid.cols, 'portrait maze must add rows');
+assert.equal(maze.grid.rows, Math.floor(maze.grid.cols * field.aspect), 'portrait Maze must not spill beyond the sheet height');
 for (let i = 0; i < maze.n; i++) {
   const x = maze.data[i * STRIDE], y = maze.data[i * STRIDE + 1];
   assert.ok(Number.isFinite(x) && Number.isFinite(y));
