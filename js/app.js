@@ -7,9 +7,9 @@
 // choices (theme, playback, film and download options). Both persist locally; the photo too.
 
 import { Renderer, webgl2Available } from './renderer.js';
-import { rasterize, processTone, buildField, TONE_DEFAULTS, CROP_DEFAULTS, cropDiameter, cropFrameWidth } from './tone.js';
+import { rasterize, processTone, buildField, TONE_DEFAULTS, CROP_DEFAULTS, cropDiameter } from './tone.js';
 import { buildSpiral, buildRectSpiral, LINE_DEFAULTS, indexAt, headAt, printedLength, previewStroke, STRIDE } from './spiral.js';
-import { getSheetLayout, getRasterDimensions } from './sheet-geometry.js';
+import { getSheetLayout, getRasterDimensions, cropFrameWidth } from './sheet-geometry.js';
 import { buildMaze } from './maze.js';
 import { buildWander, buildContour, FREE_DEFAULTS } from './freeline.js';
 import { BRUSHES, PAPERS, LOOKS, brushById, paperById, lookById, inkMode, hexToRgb, luminance, contrastRatio, SHEET_MM, REAL_TOOLS, realToolFor, LINE_TOOLS, lineToolFor } from './materials.js';
