@@ -107,6 +107,12 @@
   <!-- ─────────── Stage ─────────── -->
   <main class="stage" id="stage" aria-label="Drawing">
     <div class="stage-tools" role="toolbar" aria-label="View">
+      <label class="sheet-format-control" for="sheetFormat">Sheet
+        <select id="sheetFormat" aria-label="Sheet format">
+          <option value="square">1:1</option>
+          <option value="portrait">3:4</option>
+        </select>
+      </label>
       <button class="pill-btn" id="btnFrame" type="button" title="Adjust framing (F)" aria-pressed="false">
         <svg class="ic" aria-hidden="true"><use href="#i-frame"/></svg><span>Frame</span></button>
       <button class="pill-btn" id="btnCompare" type="button" title="Hold to compare with the photo (\)">
