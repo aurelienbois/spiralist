@@ -52,7 +52,7 @@ export function growMaze(field, { cells, cols = cells, rows, shape = 'square', x
   const frameAspect = Math.max(1, Number(aspect || field?.aspect) || 1);
   // cells remains the horizontal corridor density. Portrait adds rows while preserving the
   // same physical cell width and height; a fractional final row is left as a paper margin.
-  const ny = Math.max(1, Math.round(rows || Math.floor(nx * frameAspect)));
+  const ny = Math.max(1, Math.round(rows || Math.round(nx * frameAspect)));
   const c = 2 / nx, cy = c;
   const gridAspect = ny / nx;
   const yMin = -gridAspect;
